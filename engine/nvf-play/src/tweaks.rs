@@ -1301,6 +1301,23 @@ impl Plugin for TweaksPlugin {
                 slider: None,
             },
         );
+        add_setting(
+            app,
+            Setting {
+                key: "enable-big-guns",
+                group: crate::pause::GROUP_MENUS,
+                label: "Enable Big Guns skill",
+                note: "On: restores Big Guns as a playable skill in character creation, level-up and the Pip-Boy. Off: hidden, as in the original.",
+                switches: "",
+                get: |w| w.get_resource::<TweakSettings>().is_some_and(|t| t.game.enable_big_guns),
+                set: |w, on| {
+                    if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
+                        t.game.enable_big_guns = on;
+                    }
+                },
+                slider: None,
+            },
+        );
         amount!(app, "level-sound-every-a", "Level-Up Sound A: Every N Levels", "Every this many levels the level-up plays Sound A instead of its own; 0 never. (Stewie's Tweaks bAlternateLevelupSounds, iLevelA)", 50.0, f32, level_sound_every_a);
         sound_list!(app, "level-sound-a", "Level-Up Sound A", "The sound for those levels. (Stewie's Tweaks bAlternateLevelupSounds, sSoundA)", level_sound_a);
         amount!(app, "level-sound-every-b", "Level-Up Sound B: Every N Levels", "Sound B every this many levels; where both fall on one level, the larger wins. 0 never. (Stewie's Tweaks bAlternateLevelupSounds, iLevelB)", 50.0, f32, level_sound_every_b);

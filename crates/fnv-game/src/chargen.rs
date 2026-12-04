@@ -255,7 +255,7 @@ impl TagSheet {
     /// opening) tagged [observed: layer5-captures.md §10.3, VCG01Test tags three skills
     /// before stage 90 opens the menu].
     pub fn of_player(g: &Game) -> TagSheet {
-        let mut skills: Vec<u16> = SKILLS.filter(|&c| c != BIG_GUNS).collect();
+        let mut skills: Vec<u16> = SKILLS.filter(|&c| g.tweaks.enable_big_guns || c != BIG_GUNS).collect();
         skills.sort_by_key(|&c| skill_name(g, c).to_lowercase());
         let tagged = g.player.tag_skills.iter().copied().filter(|c| skills.contains(c)).collect();
         TagSheet { skills, tagged, count: TAG_COUNT, locked: BTreeSet::new() }
@@ -434,16 +434,42 @@ pub fn requirements_met(g: &mut Game, perk: FormId) -> bool {
 /// The function indices (opcode − 0x1000) of the conditions the requirement line names:
 /// GetActorValue and GetPermanentActorValue.
 const AV_FUNCTIONS: [u16; 2] = [0x0E, 0x1EF];
+const FN_HAS_PERK: u16 = 449; // 0x1C1
+const FN_IS_PLAYER_TAG_SKILL: u16 = 462; // 0x1CE
 
-/// One requirement as the menu writes it: the actor value's short name, the comparison
-/// and the number, "PER < 10" [observed: Four Eyes' screenshot], with "at least" left
-/// unwritten, "INT 4" for Intelligence ≥ 4 [observed: the level-up menu's "Req: Level 2,
-/// INT 4" (Swift Learner), "LCK 6, Repair 45" (Junk Rounds), "Level 8, END 6, STR 6"
-/// (Stonewall), each a ≥ condition of the record]. `None` for a condition the line
-/// leaves out: one on another function, and a S.P.E.C.I.A.L. "greater than 1"
-/// [hypothesis: Four Eyes holds Perception > 1 and < 10 and the screenshot shows only
-/// "PER < 10"; why the first is left out is not known].
 fn requirement(g: &Game, c: &Condition) -> Option<String> {
+    if c.function == FN_HAS_PERK {
+        let id = match c.params.first()? {
+            ArgValue::Value(fnv_script::vm::Value::Ref(id)) => FormId(*id),
+            other => FormId(other.value()?.num() as u32),
+        };
+        let Operand::Value(n) = c.rhs else { return None };
+        let name = g.perk_def(id).map(|p| p.name.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| g.data.name(id));
+        let wants = match c.cmp {
+            Cmp::Eq => n >= 1.0,
+            Cmp::Ne => n < 1.0,
+            Cmp::Ge | Cmp::Gt => n >= 0.0,
+            Cmp::Le | Cmp::Lt => false,
+        };
+        return Some(if wants { name } else { format!("No {name}") });
+    }
+
+    if c.function == FN_IS_PLAYER_TAG_SKILL {
+        let code = match c.params.first()? {
+            ArgValue::Enum(code) => *code,
+            other => other.value()?.num() as u16,
+        };
+        let Operand::Value(n) = c.rhs else { return None };
+        let name = skill_name(g, code);
+        let tagged = match c.cmp {
+            Cmp::Eq => n >= 1.0,
+            Cmp::Ne => n < 1.0,
+            Cmp::Ge | Cmp::Gt => n >= 0.0,
+            Cmp::Le | Cmp::Lt => false,
+        };
+        return Some(if tagged { format!("{name} (Tag)") } else { format!("No {name} (Tag)") });
+    }
+
     if !AV_FUNCTIONS.contains(&c.function) {
         return None;
     }
@@ -467,19 +493,6 @@ fn requirement(g: &Game, c: &Condition) -> Option<String> {
     Some(format!("{name} {op} {n}"))
 }
 
-/// The "Req:" line of a perk or trait [observed: the trait and level-up menus' screenshots,
-/// docs/spec-notes/levelup.md §8]:
-/// - "Level n" when its least level is over 1 (Junk Rounds, level 1, shows none; the
-///   traits are level 1);
-/// - then each condition before its first effect, as [`requirement`] writes it, after a
-///   comma when anything came before it, even one the line leaves out ("Level 2," for
-///   Confirmed Bachelor, whose one condition is on the player's sex; "PER < 10" for Four
-///   Eyes, whose first condition is left out);
-/// - "--" right after the rest when it has no condition ("Level 2--", Intense Training;
-///   "--", Early Bird).
-///
-/// Conditions joined with OR are written with "or" between them [hypothesis: no
-/// screenshot shows one].
 pub fn requirement_line(g: &Game, perk: FormId) -> String {
     let p = g.perk_def(perk);
     let mut line = match p {
@@ -491,13 +504,15 @@ pub fn requirement_line(g: &Game, perk: FormId) -> String {
         line.push_str("--");
         return line;
     }
-    for (k, c) in conds.iter().enumerate() {
-        if !line.is_empty() {
-            line.push_str(if k > 0 && conds[k - 1].or { " or " } else { ", " });
-        }
+    let mut prev_or = false;
+    for c in conds {
         if let Some(r) = requirement(g, c) {
+            if !line.is_empty() {
+                line.push_str(if prev_or { " or " } else { ", " });
+            }
             line.push_str(&r);
         }
+        prev_or = c.or;
     }
     line.trim_end().to_string()
 }

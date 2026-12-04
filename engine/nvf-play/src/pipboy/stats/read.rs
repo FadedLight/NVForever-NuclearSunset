@@ -248,7 +248,7 @@ pub fn snapshot(forms: &mut Forms, sim: &mut SimState, script: Option<&mut Scrip
     // A weapon skill has its mark, as a weapon has on the ITEMS page (`items::skill_badge`)
     // [observed: private job run07b_stats, these five skills' and no others'].
     let mut skills: Vec<Row> = SKILLS
-        .filter(|&c| c != av::BIG_GUNS)
+        //.filter(|&c| c != av::BIG_GUNS)
         .map(|c| {
             let row = av_row(forms, c);
             Row { badge: crate::pipboy::items::skill_badge(&row.name).map(str::to_string), ..row }
@@ -306,7 +306,11 @@ pub fn snapshot(forms: &mut Forms, sim: &mut SimState, script: Option<&mut Scrip
         s.rads = value(g, 54).map_or(0.0, |v| v.0.max(0.0));
         s.hardcore = hardcore;
         s.needs = [fnv_game::aid::DEHYDRATION, fnv_game::aid::HUNGER, fnv_game::aid::SLEEP_DEPRIVATION].map(|code| value(g, code).map_or(0.0, |v| v.0.max(0.0)));
-        for (rows, codes) in [(&mut s.special, SPECIALS.collect::<Vec<_>>()), (&mut skills, SKILLS.filter(|&c| c != av::BIG_GUNS).collect())] {
+        if !g.tweaks.enable_big_guns {
+            skills.remove(1);
+        }
+        for (rows, codes) in [(&mut s.special, SPECIALS.collect::<Vec<_>>()), (&mut skills, SKILLS.filter(|&c| g.tweaks.enable_big_guns || c != av::BIG_GUNS).collect())] {
+        //for (rows, codes) in [(&mut s.special, SPECIALS.collect::<Vec<_>>()), (&mut skills, SKILLS.filter(|&c| c != av::BIG_GUNS).collect())] {
             for (row, code) in rows.iter_mut().zip(codes) {
                 if let Some((shown, permanent)) = value(g, code) {
                     // The player's tweak: past the cap, and the amount in the mark [design: docs/design/tweaks.md].

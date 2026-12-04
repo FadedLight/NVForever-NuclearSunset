@@ -100,7 +100,7 @@ pub fn advance(g: &mut Game) -> i32 {
 /// owner's screenshots of the level-up menu list the thirteen of the tag-skill menu in
 /// the same order].
 pub fn menu_skills(g: &Game) -> Vec<u16> {
-    let mut skills: Vec<u16> = SKILLS.filter(|&c| c != BIG_GUNS).collect();
+    let mut skills: Vec<u16> = SKILLS.filter(|&c| g.tweaks.enable_big_guns || c != BIG_GUNS).collect();
     skills.sort_by_key(|&c| chargen::skill_name(g, c).to_lowercase());
     skills
 }

@@ -330,6 +330,8 @@ pub struct Tweaks {
     /// consulted; design: `docs/spec-notes/npc-weapon-mods.md`]. Never read from
     /// `jip_nvse.ini`.
     pub npc_weapon_mods: bool,
+    /// `bEnableBigGunsSkill`: restores Big Guns as a playable skill in menus.
+    pub enable_big_guns: bool,
     /// `bLethalHitsIncreaseLimbChallenges`: a killing knockdown still counts for the
     /// knockdown challenges.
     pub lethal_knockdowns_count: bool,
@@ -1000,6 +1002,7 @@ impl Default for Tweaks {
             pick_up_disarmed: false,
             npc_weapons_whole: false,
             npc_weapon_mods: false,
+            enable_big_guns: false,
             lethal_knockdowns_count: false,
             crippling_never_disarms: false,
             no_spin_up: false,

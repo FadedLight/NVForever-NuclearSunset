@@ -1791,6 +1791,14 @@ pub struct TerrainPrep {
     tile: f32,
 }
 
+impl TerrainPrep {
+    /// The landscape textures its layers draw (LTEX FormIDs; `None`: the default texture),
+    /// for reading their files ahead (`world::read_ahead_cells`).
+    pub(crate) fn texture_ids(&self) -> impl Iterator<Item = Option<u32>> + '_ {
+        self.layers.iter().map(|l| l.texture)
+    }
+}
+
 /// Read LAND `land_id` of grid square `grid` and build its meshes (`tile`: world units per
 /// texture repeat, [`TerrainSettings::tile`]); `lands`: the LAND of the grid squares around
 /// it (`fnv_world::land_surface::LandIds`), whose texture layers its own are stitched to

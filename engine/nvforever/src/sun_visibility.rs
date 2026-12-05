@@ -108,6 +108,10 @@ pub struct SunVisibility {
     /// weather's layers use), for the shadow from the light volume, which needs it whether or
     /// not a layer image is published.
     pub cloud_strength: f32,
+    /// Wet World (Nuclear Sunset fork, NVR's setting; nvr_look.rs `wet_world`): x how wet
+    /// the world is (0..1), y, z, w the colour a fully wet surface is multiplied by. Above 0
+    /// it switches the plumbing on by itself, Cloud and Terrain shadows off or not.
+    pub wet: Vec4,
 }
 
 /// Where the cloud shadows come from (#3032 stage 2i M2; `NVF_PLAY_DEBUG_CLOUD_SHADOWS_SOURCE`).
@@ -158,7 +162,7 @@ impl SunVisibility {
     /// Whether the plumbing is on: a feature is switched on or set, or a debug view is
     /// asked for (a debug view alone shows V = C, the cascade shadow).
     pub fn active(&self) -> bool {
-        self.cloud_on() || self.terrain_on() || self.debug != DebugMode::Off
+        self.cloud_on() || self.terrain_on() || self.debug != DebugMode::Off || self.wet.x > 0.0
     }
 
     /// Whether the views take the cloud variant (`NVF_CLOUD_VISIBILITY`): Cloud shadows is
@@ -338,6 +342,8 @@ pub struct SunVisibilityUniform {
     pub terrain_uv: Vec4,
     pub terrain: Vec4,
     pub mode: UVec4,
+    /// Wet World: x how wet (0..1), yzw the wet colour multiplier ([`SunVisibility::wet`]).
+    pub wet: Vec4,
     /// The cloud from the light volume: x its strength, y and z the low-sun band (as `cloud.zw`).
     pub volume: Vec4,
     /// The light volume's fronts (light_volume_reader.wesl `LightVolumeWindow`).
@@ -547,6 +553,7 @@ impl SunVisibilityUniform {
             mask |= MASK_TERRAIN;
         }
         u.mode = UVec4::new(mask, v.debug as u32, 0, 0);
+        u.wet = v.wet;
         u
     }
 }
@@ -1311,13 +1318,36 @@ fn prepare_sun_visibility(
 /// Every statement it adds is under `@if(NVF_SUN_VISIBILITY)`, and the fog block is kept
 /// word for word under `@if(DISTANCE_FOG && !NVF_SUN_VISIBILITY)`, so without the shader
 /// def the text a pipeline compiles is the display-value patch's.
-pub const HOOK_EDITS: [(&str, &str, Place); 6] = [
+pub const HOOK_EDITS: [(&str, &str, Place); 8] = [
     (
         "import bevy_render::maths::{E, powsafe};\n",
         "// NVForever sun visibility (nvforever sun_visibility.rs).
-@if(NVF_SUN_VISIBILITY) import nvforever::sun_visibility::{nvf_sun_visibility, nvf_sun_visibility_parts, nvf_sun_debug_value, nvf_sun_debug_mode};
+@if(NVF_SUN_VISIBILITY) import nvforever::sun_visibility::{nvf_sun_visibility, nvf_sun_visibility_parts, nvf_sun_debug_value, nvf_sun_debug_mode, nvf_wetness, nvf_wet_tint};
 ",
         Place::After,
+    ),
+    (
+        "    var output_color: vec4<f32> = in.material.base_color;\n",
+        "    // NVForever Wet World (nvforever sun_visibility.rs `wet`, Nuclear Sunset fork): what
+    // faces up gets darker by the wet colour and glossier while the world is wet.
+    @if(NVF_SUN_VISIBILITY)
+    let nvf_wet = nvf_wetness(in.N);
+    @if(NVF_SUN_VISIBILITY)
+    if nvf_wet > 0.0 {
+        output_color = vec4<f32>(output_color.rgb * mix(vec3<f32>(1.0), nvf_wet_tint(), nvf_wet), output_color.a);
+    }
+",
+        Place::After,
+    ),
+    (
+        "    let perceptual_roughness = in.material.perceptual_roughness;\n",
+        "    @if(!NVF_SUN_VISIBILITY)
+    let perceptual_roughness = in.material.perceptual_roughness;
+    // NVForever Wet World: wet surfaces are glossier.
+    @if(NVF_SUN_VISIBILITY)
+    let perceptual_roughness = mix(in.material.perceptual_roughness, min(in.material.perceptual_roughness, 0.2), nvf_wet);
+",
+        Place::Replace,
     ),
     (
         "    // directional lights (direct)\n",
@@ -1641,7 +1671,7 @@ pub(crate) mod tests {
 
     #[test]
     fn uniform_packing() {
-        assert_eq!(SunVisibilityUniform::min_size().get(), 176, "eleven vec4s, as sun_visibility.wesl's struct (the light volume's five among them)");
+        assert_eq!(SunVisibilityUniform::min_size().get(), 192, "twelve vec4s, as sun_visibility.wesl's struct (the light volume's five and Wet World's one among them)");
         let image = Handle::<Image>::default();
         let v = SunVisibility {
             cloud: Some(CloudVisibility { image: image.clone(), uv_scale: Vec2::new(0.5, 0.25), uv_offset: Vec2::new(3.0, 4.0), plane_height: 9_000.0, strength: 1.5 }),
@@ -1697,8 +1727,8 @@ pub(crate) mod tests {
         assert_eq!(crate::volumetric_clouds_lightvol::gpu::LV_FORMAT, TextureFormat::R16Float, "filterable without a feature");
         assert!(!wesl.contains("textureSampleLevel(nvf_terrain_texture") && !wesl.contains("textureSample(nvf_terrain_texture"));
         assert_eq!(TERRAIN_FORMAT, crate::terrain_shadows::OUTPUT_FORMAT, "the stand-in has the producer's format");
-        // Eleven vec4s on the CPU too.
-        assert_eq!(std::mem::size_of::<SunVisibilityUniform>(), 176);
+        // Twelve vec4s on the CPU too.
+        assert_eq!(std::mem::size_of::<SunVisibilityUniform>(), 192);
     }
 
     /// Switched on with nothing published: the plumbing is on and the views take the cloud
@@ -2309,7 +2339,7 @@ pub(crate) mod tests {
                     continue;
                 }
                 let at = |s: &str| r.find(s).unwrap_or_else(|| panic!("{case}: {s} missing"));
-                assert!(at("import nvforever::sun_visibility::{nvf_sun_visibility, nvf_sun_visibility_parts, nvf_sun_debug_value, nvf_sun_debug_mode};") < at("fn nvf_apply_pbr_lighting("));
+                assert!(at("import nvforever::sun_visibility::{nvf_sun_visibility, nvf_sun_visibility_parts, nvf_sun_debug_value, nvf_sun_debug_mode, nvf_wetness, nvf_wet_tint};") < at("fn nvf_apply_pbr_lighting("));
                 let wesl = include_str!("sun_visibility.wesl");
                 for f in ["fn nvf_sun_visibility(", "fn nvf_sun_visibility_parts(", "fn nvf_sun_debug_value(", "fn nvf_sun_debug_mode("] {
                     assert!(wesl.contains(f), "sun_visibility.wesl has {f}");

@@ -487,6 +487,7 @@ fn cells_and_water() {
     assert_eq!(n(&mut g, "GetWorldspaceFlag TestWorld 0"), 1.0);
     assert_eq!(n(&mut g, "GetCellFlag TestFactionList 8"), 0.0);
     assert_eq!(n(&mut g, "GetCellFlag 0 0"), 0.0);
+    assert_eq!(n(&mut g, "GetCellFlag TestWater 0"), 0.0);
     // Water form and effect, read by GetCellWaterForm and GetWaterFormEffect.
     // Wrong-type forms and explicit null 0 are no-ops; omitted arg clears [observed: w6d2_14, w6d2p2_50].
     assert_eq!(n(&mut g, "GetCellWaterForm TestCell"), f64::from(WATR));

@@ -2387,7 +2387,12 @@ impl Vm<'_, '_> {
             // [documented: Ar Find] optionally within a range of keys.
             "ar_find" => {
                 let (v, a) = (val(self, 0)?, val(self, 1)?);
-                let id = array_of(&a).ok_or_else(|| VmError::Type("Ar_Find in an empty array variable".into()))?;
+                // In no array (ar_Null, such as AuxVarGetAsArr of an AuxVar not set yet)
+                // nothing is found: Keybinder's duplicate-control check starts so, and an
+                // error here showed its "same keybind to multiple vanilla controls" box at
+                // every start [observed: Nuclear Sunset, 2026-12-03; hypothesis: the
+                // original's "not found" for a missing array, as the mod expects].
+                let Some(id) = array_of(&a) else { return num(BAD_NUMERIC_INDEX) };
                 let range = match c.args.get(2) {
                     Some(XExpr::Binary { op: XOp::Slice, l, r }) => {
                         let (lo, hi) = (self.xeval(l)?, self.xeval(r)?);

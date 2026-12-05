@@ -438,9 +438,11 @@ pub fn dik_key(code: u8) -> Option<KeyCode> {
         0x9D => ControlRight,
         0xB8 => AltRight,
         0xC8 => ArrowUp,
+        0xC9 => PageUp,
         0xCB => ArrowLeft,
         0xCD => ArrowRight,
         0xD0 => ArrowDown,
+        0xD1 => PageDown,
         _ => return None,
     })
 }
@@ -1880,6 +1882,15 @@ impl ControlInput<'_, '_> {
     }
 
     fn pad_is(&self, c: Control, ask: Ask) -> bool {
+        // DisableControl holds the control back on every device, not only its keys:
+        // Enhanced Movement disables Crouch/Sneak and toggles sneaking itself from the
+        // control's up event, so a controller toggle that got through undid it
+        // [documented: DisableControl; observed: the owner's playtest 2026-11-26, stuck
+        // sneaking on the controller]. Script events still see the button
+        // ([`pad_binding_held`]).
+        if !matches!(ask, Ask::JustReleased) && self.blocked.as_ref().is_some_and(|b| b.controls.contains(&c)) {
+            return false;
+        }
         // A hold, a double tap, a combo, or a press sharing its button: as worked out.
         if let Some(v) = self.resolver.as_ref().and_then(|r| r.get(c)) {
             return match ask {
@@ -2018,6 +2029,12 @@ impl ControlInput<'_, '_> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dik_page_navigation_keys() {
+        assert_eq!(super::dik_key(0xC9), Some(bevy::prelude::KeyCode::PageUp));
+        assert_eq!(super::dik_key(0xD1), Some(bevy::prelude::KeyCode::PageDown));
+    }
+
     use super::*;
 
     #[test]

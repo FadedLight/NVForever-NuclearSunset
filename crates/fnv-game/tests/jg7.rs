@@ -127,6 +127,12 @@ fn switches() {
     assert!(g.saves_disabled());
     q(&mut g, "ToggleDisableSaves 0");
     assert!(!g.saves_disabled());
+    // A disable left on past the limit stops holding saving back (self-heal).
+    q(&mut g, "ToggleDisableSaves 1");
+    assert!(g.saves_disabled() && g.stale_save_disables().is_empty());
+    g.time += fnv_game::nvse_jg7::SAVE_DISABLE_LIMIT;
+    assert!(!g.saves_disabled());
+    assert_eq!(g.stale_save_disables().len(), 1);
 }
 
 #[test]
@@ -201,6 +207,9 @@ fn interface_settings() {
     assert_eq!(n(&mut g, "MenuMode 1003"), 1.0);
     q(&mut g, "TogglePipBoy");
     assert_eq!(n(&mut g, "MenuMode 1003"), 0.0);
+    // The engine is asked to raise, then lower, the real Pip-Boy (issue #5713).
+    let asked: Vec<Option<u16>> = std::mem::take(&mut g.pipboy_requests).into_iter().map(|r| r.open).collect();
+    assert_eq!(asked, [Some(1003), None]);
 }
 
 #[test]

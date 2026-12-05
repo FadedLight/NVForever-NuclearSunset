@@ -110,7 +110,9 @@ pub struct Plan {
     pub arms: Vec<&'static str>,
     /// Textures its materials take beyond its parts' own (`actors::part_uses`): a part's
     /// given texture and the race's body and hand skin, which worn models' skin shapes
-    /// take too (`ActorCtx::textures_ready`).
+    /// take too (`ActorCtx::textures_ready`), and the files of the parts' alternate texture
+    /// sets (`ActorCtx::part_swapped`; Nuclear Sunset fork: read there on the main thread they
+    /// held a frame up to 150 ms when people came into view).
     pub textures: Vec<String>,
 }
 
@@ -167,7 +169,8 @@ fn plan_wearing(world: &ActorWorld, sim: Option<&fnv_sim::World<'_>>, equipment:
         let shaped = world.facegen_enabled && a.shape_facegen(world.race_facegen).is_some();
         let morphs = if shaped { a.parts.iter().map(|p| p.model.clone()).collect() } else { Vec::new() };
         let offsets = a.skin_fgts(world.race_facegen).filter(|_| world.facegen_enabled).map_or_else(Vec::new, |fgts| offset_keys(&a, shaped, &fgts));
-        let mut textures: Vec<String> = a.parts.iter().filter_map(|p| p.texture.clone()).chain(a.body_texture.clone()).chain(a.hand_texture.clone()).collect();
+        let swapped = a.parts.iter().flat_map(|p| world.actors.part_alt_textures(p, a.female)).flat_map(|e| e.textures.iter().flatten().cloned());
+        let mut textures: Vec<String> = a.parts.iter().filter_map(|p| p.texture.clone()).chain(a.body_texture.clone()).chain(a.hand_texture.clone()).chain(swapped).collect();
         textures.sort();
         textures.dedup();
         Some(Plan { parts, skeleton: a.skeleton, body, prefix: Some(held.unwrap_or(AnimType::HandToHand).prefix()), arms: Vec::new(), facegen, morphs, offsets, textures })

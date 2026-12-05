@@ -140,6 +140,9 @@ struct StartHold {
 /// The loading screen's state.
 #[derive(Resource, Default)]
 pub struct Loading {
+    /// The start's screen waits for nothing but a loaded save's load scripts
+    /// ([`MODS_LOAD`]): `crate::script::run_scripts` runs them under it.
+    pub mods_turn: bool,
     /// The player's tweak: no tip text or band (`crate::tweaks`).
     pub hide_tips: bool,
     /// The player's Click to Exit Load Screens tweak: a finished screen stays up, saying
@@ -443,9 +446,10 @@ impl Plugin for LoadingPlugin {
 /// While a screen is up nobody's input gets through (module notes): the keys and mouse
 /// buttons are let go before any system or the interface reads them (the controller's
 /// menu keys too, which `crate::pad` presses as keys). Test aids' presses are held the
-/// same way.
+/// same way. In a benchmark's play mode (#5421) always: a key pressed mid-run opens no
+/// menu, Pip-Boy or console.
 pub(crate) fn hold_input(loading: Res<Loading>, keys: Option<ResMut<ButtonInput<KeyCode>>>, mouse: Option<ResMut<ButtonInput<MouseButton>>>) {
-    if loading.active() {
+    if loading.active() || crate::benchmark_run() {
         if let Some(mut k) = keys {
             k.reset_all();
         }
@@ -717,6 +721,8 @@ fn missing(loading: &Loading, phys: Option<&PhysState>, scripts: Option<&crate::
     }
     if start && scripts.is_some_and(|s| s.loading() || s.pending_game_waiting()) {
         out.push("the scripts");
+    } else if start && scripts.is_some_and(|s| s.load_moments_pending()) {
+        out.push(MODS_LOAD);
     }
     if loading.pipelines_busy {
         out.push(PIPELINES);
@@ -732,6 +738,9 @@ fn missing(loading: &Loading, phys: Option<&PhysState>, scripts: Option<&crate::
 
 /// What [`missing`] names for pipelines.
 const PIPELINES: &str = "pipelines";
+/// What [`missing`] names for a loaded save's LoadGame handlers and Script Runner load
+/// files, run under the start's screen once all else is in ([`Loading::mods_turn`]).
+const MODS_LOAD: &str = "the mods' load scripts";
 /// What [`missing`] names for the start's residents still to draw under its screen.
 const ACTORS_TO_PLACE: &str = "actors to place";
 
@@ -895,6 +904,7 @@ fn finish(
         loading.phases.note(&noted, now - origin, real.delta_secs_f64());
     }
     let wait = wait.unwrap_or_default();
+    loading.mods_turn = starting && !sent && loading.trip.is_none() && wait.as_slice() == [MODS_LOAD];
     let clouds = loading.clouds_busy;
     if sent {
         let trip = loading.trip.as_mut().expect("trip");
@@ -1583,10 +1593,16 @@ mod tests {
             tips
         };
 
-        // Default off: mixes location-specific and generic tips across rolls (vanilla behavior).
+        // Default off: mixes location-specific and generic tips across rolls (vanilla
+        // behavior). The trips' rolls come from the clock, so they only pick among the two;
+        // the mix is checked over fixed rolls (8 clock rolls all fell on one screen about 1
+        // run in 128, #5641).
         let vanilla = run_trips(false);
-        assert!(vanilla.iter().any(|t| t == "Generic tip"), "off must still pick generic screens: {vanilla:?}");
-        assert!(vanilla.iter().any(|t| t == "Saloon tip"), "off must also pick location screens: {vanilla:?}");
+        assert!(vanilla.iter().all(|t| t == "Generic tip" || t == "Saloon tip"), "off picks among the screens: {vanilla:?}");
+        let to = Destination { interior: Some(CELL), exterior: None };
+        let fixed: Vec<&str> = (0..64u64).filter_map(|r| choose_with(&screens, &to, r, false)).map(|s| s.text.as_str()).collect();
+        assert!(fixed.contains(&"Generic tip"), "off must still pick generic screens: {fixed:?}");
+        assert!(fixed.contains(&"Saloon tip"), "off must also pick location screens: {fixed:?}");
 
         // Enabled: every trip to CELL chooses the matching location-specific screen.
         let preferred = run_trips(true);

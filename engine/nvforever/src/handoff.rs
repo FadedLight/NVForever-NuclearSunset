@@ -276,11 +276,12 @@ pub fn new_run_args(keep: &[String], what: Option<&LoadRequest>, placement: Opti
 }
 
 /// A successor keeps its profile and measuring aids, but does not repeat the
-/// script clock or driving aids from the run that requested the handoff.
+/// script clock or driving aids from the run that requested the handoff, nor the
+/// launcher's Open test room: a load asks for that save, not the room again.
 #[cfg(any(not(target_os = "android"), test))]
 fn remove_driving_aids(command: &mut std::process::Command, keys: impl IntoIterator<Item = std::ffi::OsString>) {
     for key in keys {
-        if key.to_str().is_some_and(|key| key == "NVF_PLAY_AIDS_FROM_SCRIPTS" || (nvf_play::drives_run(key) && key != EXIT_AID)) {
+        if key.to_str().is_some_and(|key| key == "NVF_PLAY_AIDS_FROM_SCRIPTS" || key == nvf_play::test_room::ENV || (nvf_play::drives_run(key) && key != EXIT_AID)) {
             command.env_remove(&key);
         }
     }
@@ -507,6 +508,8 @@ fn end_now(world: &mut World) {
         crate::gpu_poll::stop();
         crate::dlss::end_now(world, "the run hands over to a new one");
         // Android's private restart activity owns termination and relaunch ordering.
+        // The log lines still queued (log_queue.rs): the writer threads end with the process.
+        crate::crash::flush_logs();
         #[cfg(not(target_os = "android"))]
         std::process::exit(0);
     }
@@ -761,7 +764,19 @@ pub fn before_gpu(file: &Path) {
     *BEFORE_GPU.lock().unwrap_or_else(|e| e.into_inner()) = Some(note);
 }
 
-/// Log what [`before_gpu`] came to (a startup system: the log is not up before).
+/// Logs what [`before_gpu`] came to as soon as the log is up: added right after Bevy's
+/// `LogPlugin` and so before `RenderPlugin`, whose device (and its `AdapterInfo` line) comes
+/// after. In the log the wait's line then stands before the device it held back, as it
+/// happened; logged from a startup system it came after the adapter line (#5533).
+pub struct BeforeGpuLogPlugin;
+
+impl Plugin for BeforeGpuLogPlugin {
+    fn build(&self, _app: &mut App) {
+        log_before_gpu();
+    }
+}
+
+/// Log what [`before_gpu`] came to (once: it is taken).
 pub fn log_before_gpu() {
     match BEFORE_GPU.lock().unwrap_or_else(|e| e.into_inner()).take() {
         Some((true, n)) => info!("handoff: {n}"),

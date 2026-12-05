@@ -171,6 +171,56 @@ fn pick_instance(app: &std::path::Path, current: &str, global: Option<&std::path
     app.join("ModOrganizer.ini").is_file().then(|| app.to_path_buf())
 }
 
+/// The folder of global instances, `%LOCALAPPDATA%\ModOrganizer` (module notes).
+pub fn global_instances_dir() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|d| d.data_local_dir().join("ModOrganizer"))
+}
+
+/// The instance folder (the one holding `ModOrganizer.ini`) for a folder a player picked,
+/// or `None` when none fits. Players pick what they see in Explorer, which is often not
+/// the instance's own folder [observed: a tester's TTW list, 2026-11-27: the picked folder
+/// beside `ModOrganizer.exe` held `mods`/`profiles`/`overwrite` but no INI]. Tried in turn:
+/// - the folder itself;
+/// - a global instance in `global` whose `base_directory` is the folder: MO2's "new
+///   instance" dialog puts the mods wherever the player chose and the INI in
+///   `%LOCALAPPDATA%\ModOrganizer\<name>` [documented: MO2 `PathSettings`, `base_directory`];
+/// - the folder's parent (a `mods` or `profiles` folder picked);
+/// - its only child that holds an INI (MO2's install folder picked, one portable instance in it).
+pub fn resolve_instance(picked: &Path, global: Option<&Path>) -> Option<PathBuf> {
+    let has_ini = |d: &Path| d.join(INI_FILE).is_file();
+    if has_ini(picked) {
+        return Some(picked.to_path_buf());
+    }
+    let picked_abs = std::path::absolute(picked).unwrap_or_else(|_| picked.to_path_buf());
+    let same = |a: &Path, b: &Path| {
+        // Windows paths ignore case, and MO2 writes `/` as often as `\`.
+        let norm = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+        norm(a) == norm(b)
+    };
+    if let Some(rd) = global.and_then(|g| std::fs::read_dir(g).ok()) {
+        for e in rd.flatten() {
+            let dir = e.path();
+            let Some(ini) = read_ini(&dir) else { continue };
+            let Some(base) = ini_value(&ini, "Settings", "base_directory") else { continue };
+            if same(Path::new(&base), &picked_abs) {
+                return Some(dir);
+            }
+        }
+    }
+    if let Some(parent) = picked_abs.parent().filter(|p| has_ini(p)) {
+        return Some(parent.to_path_buf());
+    }
+    let mut children = std::fs::read_dir(picked).ok()?.flatten().map(|e| e.path()).filter(|p| has_ini(p));
+    let only = children.next()?;
+    children.next().is_none().then_some(only)
+}
+
+/// `ModOrganizer.ini` of `instance` as text; bytes that are not UTF-8 (an INI saved in the
+/// system's code page) are replaced instead of failing the read.
+pub fn read_ini(instance: &Path) -> Option<String> {
+    std::fs::read(instance.join(INI_FILE)).ok().map(|b| String::from_utf8_lossy(&b).into_owned())
+}
+
 /// The value of `key` under `[section]` of an MO2 `ModOrganizer.ini`: `@ByteArray(...)`
 /// unwrapped and `\\` read as `\` (Qt's escaping), or a plain value as it is. `None` when
 /// absent or empty. Qt's escapes are read ([`qt_unescape`]).
@@ -1036,6 +1086,38 @@ mod tests {
         // ... unless portable.txt locks MO2 to its portable instance.
         std::fs::write(app.join("portable.txt"), "").unwrap();
         assert_eq!(pick_instance(&app, "Viva", Some(&global)), Some(app.clone()));
+        std::fs::remove_dir_all(&t).ok();
+    }
+
+    #[test]
+    fn picked_folder_resolves_to_its_instance() {
+        let t = std::env::temp_dir().join(format!("nvf-mo2-resolve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let (global, base) = (t.join("global"), t.join("MO2 2.5.2 (Ultima)").join("INSTANCIA TTW"));
+        for d in ["mods", "profiles", "overwrite"] {
+            std::fs::create_dir_all(base.join(d)).unwrap();
+        }
+        // Nothing names the base folder yet.
+        assert_eq!(resolve_instance(&base, Some(&global)), None);
+        // A global instance whose base_directory is the picked folder, written MO2's way
+        // (forward slashes, other case, non-UTF-8 byte elsewhere in the file).
+        let inst = global.join("TTW");
+        std::fs::create_dir_all(&inst).unwrap();
+        let mut ini = format!("[General]\r\ngameName=New Vegas\r\n[Settings]\r\nbase_directory={}\r\n", base.to_string_lossy().replace('\\', "/").to_uppercase())
+            .into_bytes();
+        ini.extend_from_slice(b"note=caf\xe9\r\n");
+        std::fs::write(inst.join(INI_FILE), &ini).unwrap();
+        assert_eq!(resolve_instance(&base, Some(&global)), Some(inst.clone()));
+        // Backslashes as Qt writes them in a plain value: doubled.
+        let escaped = base.display().to_string().replace('\\', "\\\\");
+        std::fs::write(inst.join(INI_FILE), format!("[Settings]\r\nbase_directory={escaped}\r\n")).unwrap();
+        assert_eq!(resolve_instance(&base, Some(&global)), Some(inst.clone()));
+        assert!(read_ini(&inst).is_some());
+        // A profiles folder picked: its parent holds the INI.
+        std::fs::write(base.join(INI_FILE), "").unwrap();
+        assert_eq!(resolve_instance(&base.join("profiles"), None), Some(base.clone()));
+        // MO2's install folder picked, one instance inside it.
+        assert_eq!(resolve_instance(base.parent().unwrap(), None), Some(base.clone()));
         std::fs::remove_dir_all(&t).ok();
     }
 

@@ -145,6 +145,17 @@ pub struct SrState<'a> {
     pub(crate) call_times: HashMap<String, (u32, u128)>,
 }
 
+/// File names (no folder, any case) the player chose not to run: NVForever's own
+/// `script-runner-skip.txt` beside its settings, one name per line [design: Light,
+/// 2026-12-04, "remove the requirement for hardcore mode" and the difficulty lock, which
+/// Nuclear Sunset's Script Runner files put back on every load]. Held for the process,
+/// not per game, so a loaded save (`Game::restore` builds a new game) keeps it.
+static SKIP: std::sync::RwLock<Vec<String>> = std::sync::RwLock::new(Vec::new());
+
+fn skipped(path: &str) -> bool {
+    SKIP.read().is_ok_and(|s| s.iter().any(|n| file_name(path).eq_ignore_ascii_case(n)))
+}
+
 impl SrState<'_> {
     /// Whether files are running now (`Game::ext_call` keeps time only then).
     pub(crate) fn is_running(&self) -> bool {
@@ -173,6 +184,14 @@ impl<'a> Game<'a> {
     ///
     /// [`Moment::Exit`] is idempotent per [`Game`] instance and returns immediately with no
     /// work when no `gx_` files are discovered or registered [design].
+    /// The Script Runner files the player chose not to run ([`SKIP`]), for every game of
+    /// this process.
+    pub fn set_script_runner_skip(names: Vec<String>) {
+        if let Ok(mut s) = SKIP.write() {
+            *s = names;
+        }
+    }
+
     pub fn run_script_runner(&mut self, m: Moment) -> Vec<SrRun> {
         if m == Moment::Exit {
             if self.sr.exit_ran {
@@ -193,6 +212,10 @@ impl<'a> Game<'a> {
             let Some(file) = file else { break };
             i += 1;
             if !file.prefix.runs_at(m) {
+                continue;
+            }
+            if skipped(&file.path) {
+                tracing::info!("script runner: {} not run (script-runner-skip.txt)", file.path);
                 continue;
             }
             let started = std::time::Instant::now();

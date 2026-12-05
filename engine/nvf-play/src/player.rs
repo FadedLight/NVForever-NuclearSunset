@@ -914,15 +914,19 @@ pub fn flinch_holds_walk(combat: Option<Res<crate::combat::Combat>>, mut intent:
 /// A Dialogue package walks the player into its trigger location before its actor talks
 /// ("Do Not Control Target Movement" off; `fnv_game::game::PlayerLead`, set by `fnv_ai`):
 /// while the lead holds, the player walks to its point, facing that way, and the
-/// movement keys are set aside [documented: GECK wiki, Dialogue Package, the target
+/// movement keys are set aside; the view is held on both axes, the pitch easing back to
+/// level ([`lead_pitch`]) as the heading turns to the point, so the mouse moves neither
+/// [design, #5604: whether the original takes the view at all is observer check 186] [documented: GECK wiki, Dialogue Package, the target
 /// "will walk towards that location when the dialogue package starts"; at walking pace
 /// is our choice; issue #2453].
 pub fn dialogue_lead_walks(
     script: Option<Res<crate::script::ScriptState>>,
     state: Res<State<PlayState>>,
+    time: Res<Time>,
     mut player: ResMut<Player>,
     mut intent: ResMut<MoveIntent>,
     mut was: Local<bool>,
+    mut held_pitch: Local<Option<f32>>,
 ) {
     let lead = script
         .as_ref()
@@ -935,11 +939,20 @@ pub fn dialogue_lead_walks(
             let far = dx.hypot(dy) > LEAD_ARRIVE;
             if far {
                 player.heading = dx.atan2(dy);
+                // The pitch the lead holds, kept here so this frame's mouse is set aside.
+                let held = held_pitch.unwrap_or(player.pitch);
+                player.pitch = lead_pitch(held, time.delta_secs());
+                *held_pitch = Some(player.pitch);
+            } else {
+                *held_pitch = None;
             }
             *intent = MoveIntent { forward: if far { 1.0 } else { 0.0 }, walk: true, sneak: intent.sneak, ..Default::default() };
             far
         }
-        None => false,
+        None => {
+            *held_pitch = None;
+            false
+        }
     };
     if walking != *was {
         *was = walking;
@@ -952,6 +965,16 @@ pub fn dialogue_lead_walks(
 
 /// How near the lead's point the player stops ([`dialogue_lead_walks`]) [our choice].
 const LEAD_ARRIVE: f32 = 16.0;
+
+/// How fast the pitch eases to level during a dialogue lead: the share left after a
+/// second is e^-LEAD_PITCH_EASE (about 2% at 4) [our choice, #5604].
+const LEAD_PITCH_EASE: f32 = 4.0;
+
+/// The pitch the lead holds `dt` seconds on ([`dialogue_lead_walks`], which sets the
+/// mouse's pitch aside as it does the heading, #5604): eased toward level.
+pub fn lead_pitch(pitch: f32, dt: f32) -> f32 {
+    pitch * (-LEAD_PITCH_EASE * dt.max(0.0)).exp()
+}
 
 /// Seconds between reads of the player's carried weight ([`encumbered_walks`]).
 const ENCUMBRANCE_CHECK: f32 = 0.5;
@@ -1099,7 +1122,7 @@ type LookContext<'w, 's> = (
 const SMOOTH_LOOK_RATE: f32 = 8.0;
 
 /// Mouse look while the cursor is grabbed, or with a controller working the controls the
-/// right stick's (`crate::pad`); while Toggle POV is held it circles the camera instead
+/// right stick's (`crate::pad`); after the Toggle POV hold it circles the camera instead
 /// (control.rs). Not while a script has locked looking: the view stays where it is
 /// [documented: GECK wiki DisablePlayerControls, LookingFlag].
 #[allow(clippy::too_many_arguments)]
@@ -1220,7 +1243,7 @@ pub(crate) fn mouse_look(
     }
     // A conversation's zoom as it eases out: the picture moves as far as it does unzoomed.
     let s = s * talk.as_deref().map_or(1.0, crate::dialogue_zoom::DialogueZoom::look_scale);
-    if control.orbit.held {
+    if control.orbit.looks_around_player() {
         // The player's tweak: a controller turns the circling camera twice as fast [design: docs/design/tweaks.md].
         let fast = bindings.device == crate::bindings::InputDevice::Controller && tweaks.as_ref().is_some_and(|t| t.faster_pad_orbit);
         let delta = if fast { delta * 2.0 } else { delta };
@@ -1404,11 +1427,22 @@ struct Net {
     last_grounded: Option<[f32; 3]>,
     /// A `Travel` arrived: check its destination once the character is there.
     check_arrival: bool,
-    /// Lowest z of the interior's static collision, for (cell, cells loaded so far).
-    floor: Option<(u32, usize, Option<f32>)>,
+    /// Lowest z of the interior's static collision, for what it was read from.
+    floor: Option<(FloorKey, Option<f32>)>,
     /// This interior offered no door arrival with footing.
     hopeless: Option<u32>,
+    /// Where a character with nowhere to stand is held.
+    held: Option<[f32; 3]>,
 }
+
+/// What an interior's lowest collision was read from: the cell, the cells loaded so far,
+/// and the revision of which references have collision. The last, because collision also
+/// comes and goes without a cell loading: created references (a save's, put back after the
+/// start; the test room's building) stood the player's floor up under them while the old
+/// value stayed, and the character was held thousands of units over it [observed: Light's
+/// log 2026-12-05 06:58, TestDance, "fell out of the interior (lowest collision z 6912)"
+/// at z 2048, the church then built there].
+type FloorKey = (u32, usize, u64);
 
 /// Put the player on the nearest door arrival into interior `cell` where they can stand
 /// ([`safe`]), logging why and what replaced `from`. `None` (and a warning) when the cell
@@ -1463,14 +1497,17 @@ fn interior_net(
     if travel.read().count() > 0 {
         net.last_grounded = None;
         net.check_arrival = true;
+        net.held = None;
     }
     // ToggleCollision: it may fly below the floor; where it stood is not where it flies.
     if noclip.0 {
         net.last_grounded = None;
+        net.held = None;
         return;
     }
     let Space::Interior(cell) = phys.space else {
         net.check_arrival = false;
+        net.held = None;
         return;
     };
     let Some((feet, grounded)) = phys.player.as_ref().map(|c| (c.feet, c.grounded)) else { return };
@@ -1489,16 +1526,23 @@ fn interior_net(
     if grounded {
         net.last_grounded = Some(feet);
     }
-    let key = (cell, phys.stats.cells_loaded);
+    let key: FloorKey = (cell, phys.stats.cells_loaded, phys.ref_cell_or_created_rev());
     let floor = match net.floor {
-        Some((c, n, z)) if (c, n) == key => z,
+        Some((k, z)) if k == key => z,
         _ => {
             let z = phys.world.fixed_bounds().map(|b| b.0[2]);
-            net.floor = Some((key.0, key.1, z));
+            net.floor = Some((key, z));
             z
         }
     };
-    let Some(floor) = floor.filter(|&z| safe::fell_out(feet[2], z)) else { return };
+    let Some(floor) = floor.filter(|&z| safe::fell_out(feet[2], z)) else {
+        // Something was made under a held character: it stands on it, as one arriving
+        // does (a hold a little under the new floor would otherwise start inside it).
+        if let Some(at) = net.held.take() {
+            player.feet = phys.arrive_player(at).feet;
+        }
+        return;
+    };
     let back = net.last_grounded.and_then(|g| safe::stand(&mut phys, g, None));
     match back {
         Some(g) => {
@@ -1508,17 +1552,22 @@ fn interior_net(
             );
             phys.place_player(g, 1.0, 100.0);
             player.feet = phys.player.as_ref().map_or(g, |c| c.feet);
+            net.held = None;
         }
         None => {
             let why = format!("player fell out of the interior (lowest collision z {floor:.0})");
             let found = if net.hopeless == Some(cell) { None } else { rescue(&mut phys, &sim, cell, feet, &why) };
             match found {
-                Some((spot, at)) => (player.feet, player.heading) = (at, spot.heading),
+                Some((spot, at)) => {
+                    (player.feet, player.heading) = (at, spot.heading);
+                    net.held = None;
+                }
                 None => {
                     // Nowhere to stand: hold the character where the rule caught it (warned
-                    // once per cell).
+                    // once per cell), until something is built under it.
                     net.hopeless = Some(cell);
-                    phys.place_player([feet[0], feet[1], floor - safe::INTERIOR_FELL_THROUGH], 0.0, 0.0);
+                    let at = *net.held.get_or_insert_with(|| safe::held_at(feet, floor));
+                    phys.place_player(at, 0.0, 0.0);
                     player.feet = phys.player.as_ref().map_or(feet, |c| c.feet);
                 }
             }
@@ -2682,5 +2731,16 @@ mod tests {
         assert!((phys.player.as_ref().unwrap().params.height - fnv_phys::character::HEIGHT).abs() < 1e-3);
         assert!(!intent.sneak, "clear headroom allows standing up");
         assert!(!control.sneak, "clear headroom clears PlayerControl::sneak");
+    }
+    #[test]
+    fn a_dialogue_lead_holds_the_pitch_as_it_holds_the_heading() {
+        // #5604: the mouse's up-down was still free while its left-right was held.
+        let mut pitch = 0.6;
+        for _ in 0..60 {
+            pitch = lead_pitch(pitch, 1.0 / 60.0);
+        }
+        assert!(pitch.abs() < 0.05, "a second of lead leaves the view near level: {pitch}");
+        assert_eq!(lead_pitch(-0.3, 0.0), -0.3);
+        assert!(lead_pitch(-0.3, 0.1) > -0.3 && lead_pitch(-0.3, 0.1) < 0.0);
     }
 }

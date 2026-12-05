@@ -460,6 +460,15 @@ impl FullDetailRing {
         self.radius == 0 || (self.spawning.is_empty() && !self.ahead.busy() && ring_cells(centre, loaded, self.radius).iter().all(|c| self.cells.contains_key(c)))
     }
 
+    /// Nothing of the ring is loading, fading or unloading: [`Self::idle`] around `centre`
+    /// (none indoors), every ring cell fully drawn and staying, none being spawned or
+    /// despawned, nothing read ahead. The benchmark's settings sweep waits for it before it
+    /// measures (#5229); the distant objects take the same cells' fades as movement
+    /// (distant_objects.rs `ring_moving`).
+    pub fn at_rest(&self, centre: Option<Grid>, loaded: i32) -> bool {
+        self.spawning.is_empty() && self.dying.is_empty() && !self.ahead.busy() && self.cells.values().all(RingCellState::full) && centre.is_none_or(|c| self.idle(c, loaded))
+    }
+
     /// Hide a ring cell and despawn it over the next frames; its idle rigs are stilled
     /// ([`fade_ring`]).
     fn retire(&mut self, commands: &mut Commands, e: Entity) {
@@ -646,7 +655,7 @@ pub fn stream(
     let tile = terrain.settings.tile;
     {
         let FullDetailRing { cells, spawning, ahead, .. } = ring;
-        let area = AheadArea { centre, inner: loaded + 1, ring: outer, start: idle && !streamer.ahead.busy(), deadline: Some(deadline) };
+        let area = AheadArea { now: time.elapsed_secs_f64(), centre, inner: loaded + 1, ring: outer, start: idle && !streamer.ahead.busy(), deadline: Some(deadline) };
         world::read_ahead_cells(&world, ahead, area, |c| cells.contains_key(c) || spawning.contains_key(c), &streamer.hide, ring_models, tile, &mut models);
     }
     if !idle {

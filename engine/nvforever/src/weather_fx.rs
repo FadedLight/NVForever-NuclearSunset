@@ -125,6 +125,14 @@ pub struct WeatherFx {
     pub flashes: u32,
 }
 
+impl WeatherFx {
+    /// Whether the weather's precipitation is falling now (outdoors; Nuclear Sunset fork,
+    /// for NVR's Precipitations on the lens, `cinema.rs`).
+    pub fn falling(&self) -> bool {
+        self.precip.is_some()
+    }
+}
+
 /// The holder of the precipitation model.
 #[derive(Component)]
 struct PrecipHolder;

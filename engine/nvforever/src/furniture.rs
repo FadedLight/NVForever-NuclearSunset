@@ -443,6 +443,21 @@ fn tell_scripts(script: &mut Option<ResMut<ScriptState>>, user: u32, using: Opti
     }
 }
 
+/// The game's place of an actor on furniture follows its body (#5266): approaching,
+/// seated, getting off and back on its feet, `GetPos`, `GetDistance`, the quest markers
+/// and saves read where it is drawn and collides, not where it stood before. Written only
+/// when it moved (a unit, or a degree of heading): every write marks the reference moved.
+fn tell_place(script: &mut Option<ResMut<ScriptState>>, user: u32, pos: Vec3, heading: f32) {
+    let Some(game) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) else { return };
+    let Some(s) = game.world.peek(FormId(user)) else { return };
+    let turned = (heading - s.rot[2] + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    if Vec3::from_array(s.pos).distance_squared(pos) < 1.0 && turned.abs() < 1f32.to_radians() {
+        return;
+    }
+    let cell = s.cell;
+    let _ = game.set_actor_place(FormId(user), cell, pos.to_array(), heading);
+}
+
 // ---- actors -----------------------------------------------------------------------
 
 /// The last steps from where an actor stopped to the entry point, as a person takes them:
@@ -820,13 +835,16 @@ pub fn drive_actors(
                         }
                         f.stats.stood += 1;
                         f.release(on.plan.furniture, on.who.reference);
+                        tell_place(&mut script, on.who.reference, Vec3::from_array(end.pos), end.heading);
                         info!("furniture: {:08X} got off {:08X}", on.who.reference, on.plan.furniture);
                         tell_scripts(&mut script, on.who.reference, None);
                         commands.entity(e).remove::<(OnFurniture, SitOn, GetUp, crate::dialogue_look::BodyHeld)>();
+                        continue;
                     }
                 }
             }
         }
+        tell_place(&mut script, on.who.reference, t.translation + on.origin, heading_of(&t));
     }
 }
 

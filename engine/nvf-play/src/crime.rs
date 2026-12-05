@@ -118,16 +118,21 @@ fn report_deeds(
             items.push((FormId(id), s.base, s.count.max(1)));
         }
     }
+    let in_menu = rt.game.menu.is_some();
     with_world(rt, &mut sim, |rt| {
         let g = &mut rt.game;
-        for (r, base, count) in items {
-            if g.player_stole(Some(r), None, base, count) {
-                info!("crime: the player took {} ({r}) x{count}, owned by someone else", g.data.name(base));
+        if !in_menu {
+            for (r, base, count) in items {
+                if g.player_stole(Some(r), None, base, count) {
+                    info!("crime: the player took {} ({r}) x{count}, owned by someone else", g.data.name(base));
+                }
             }
         }
         for t in taken {
-            // An actor's inventory (a corpse searched) is not owned through its cell.
-            let actor = g.world.placed.get(t.container).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
+            // An actor's inventory (a corpse searched) or a merchant's barter container
+            // is not theft when taken through barter/looting.
+            let actor = g.world.placed.get(t.container).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"))
+                || g.world.placed.is_merchant_container(t.container);
             if actor {
                 continue;
             }

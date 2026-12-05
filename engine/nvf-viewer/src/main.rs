@@ -438,21 +438,34 @@ fn overlay(
     t.0 = s;
 }
 
+/// How far `screenshot_and_exit` has got: frames drawn, seconds passed, and when the shot was
+/// asked for.
+#[derive(Default)]
+struct ShotClock {
+    frames: u32,
+    elapsed: f32,
+    taken: Option<f32>,
+}
+
 /// --screenshot: give textures time to upload (and the animation time to run), save, exit.
 fn screenshot_and_exit(
-    mut frames: Local<u32>,
-    mut elapsed: Local<f32>,
+    mut clock: Local<ShotClock>,
     time: Res<Time>,
     args: Res<Args>,
     browser: Res<Browser>,
     textures: Res<texture::TextureCache>,
     mut commands: Commands,
 ) {
+    let ShotClock { frames, elapsed, taken } = &mut *clock;
     *frames += 1;
     *elapsed += time.delta_secs();
     // Pipelines compile during the first second or two; nothing is drawn before that.
     let wait_done = *frames >= 20 && *elapsed >= args.screenshot_at.max(3.0);
-    if wait_done && *frames < 10_000 {
+    // Whether the shot was asked for is its own flag: the frame count used to double as it
+    // (set to 10,000 once taken), so a wait long enough to pass 10,000 frames on its own
+    // (35-60 s at a few hundred frames a second) exited without ever taking the shot
+    // [observed: NUCLEAR-SUNSET.md "Viewer screenshots"; Nuclear Sunset fork].
+    if wait_done && taken.is_none() {
         if let Some(path) = &args.screenshot {
             if let Some(e) = &browser.error {
                 eprintln!("error: {e}");
@@ -463,8 +476,10 @@ fn screenshot_and_exit(
             info!("taking screenshot {} after {} frames, {:.2}s", path.display(), *frames, *elapsed);
             commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path.clone()));
         }
-        *frames = 10_000;
-    } else if *frames >= 10_000 && *elapsed >= args.screenshot_at.max(3.0) + 3.0 {
+        *taken = Some(*elapsed);
+    } else if taken.is_some_and(|at| *elapsed >= at + 3.0) {
+        // Three seconds after the shot was asked for (not after the wait's end, which a slow
+        // first frame could have passed already), so the picture is read back and saved.
         commands.write_message(AppExit::Success);
     }
 }

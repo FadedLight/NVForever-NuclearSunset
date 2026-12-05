@@ -773,6 +773,24 @@ fn play_animation_path_stops_at_its_reported_end() {
     assert!(g.anim_paths.sequences.is_empty());
 }
 
+/// Realtime Pip-Boy Map: an ActivateAnim'd play-once clip holds at its end, and its time
+/// reads the clip's end exactly, so `GetAnimCurrentTime … == 2` lowers the Pip-Boy.
+#[test]
+fn activated_clamp_clip_time_holds_at_its_end() {
+    use fnv_game::nvse_knvse::SequenceInfo;
+    files();
+    let f = fixture();
+    let mut g = game(&f);
+    g.cfg.frame_seconds = 0.1;
+    g.set_sequence_info("test\\b.kf",SequenceInfo {name:"Check".into(),accum_root:String::new(),frequency:1.0,begin:0.0,end:0.25,cycle:2,text_keys:vec![]});
+    assert_eq!(q(&mut g,"SetFunctionValue (PlayerREF.ActivateAnim \"test\\b.kf\" 1)"),n(1.0));
+    for _ in 0..10 { g.tick(); }
+    assert_eq!(q(&mut g,"SetFunctionValue (PlayerREF.IsAnimSequencePlaying \"test\\b.kf\")"),n(1.0));
+    assert_eq!(q(&mut g,"SetFunctionValue (PlayerREF.GetAnimCurrentTime \"test\\b.kf\" 2)"),n(0.25));
+    assert_eq!(q(&mut g,"SetFunctionValue (PlayerREF.DeactivateAnim \"test\\b.kf\")"),n(1.0));
+    assert_eq!(q(&mut g,"SetFunctionValue (PlayerREF.IsAnimSequencePlaying \"test\\b.kf\")"),n(0.0));
+}
+
 #[test]
 fn stewie_inventory_queries_keep_unbound_fallback_and_follow_current_choices_after_handoff() {
     files();

@@ -121,6 +121,20 @@ pub(crate) struct UpscaleCamera {
 /// second and up, fsr.rs `an_aim_zoom_keeps_the_history_and_a_lens_jump_resets_it`.]
 const LENS_CUT_RATIO: f32 = 2.0;
 
+/// Added to every temporal upscaler's texture mip bias (DLSS, FSR, SGSR):
+/// `NVF_UPSCALER_MIP_BIAS_OFFSET`, 0 when unset. The vendors' bias is −1 below
+/// log2(render / display) (DLAA: −1), which also sharpens the alpha that cuts leaves and
+/// grass; distant alpha-tested trees then shimmer under the jitter [observed: Light,
+/// 2026-12-04, "DLSS native 1080p is so shimmery", trees in the distance wave; hypothesis:
+/// the negative bias on the alpha test is the cause]. +1 gives DLAA no bias at all.
+static UPSCALER_MIP_BIAS_OFFSET: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
+    let offset = std::env::var("NVF_UPSCALER_MIP_BIAS_OFFSET").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && v.abs() <= 4.0);
+    if let Some(offset) = offset {
+        info!("upscaler mip bias: {offset:+} on top of the upscaler's own (NVF_UPSCALER_MIP_BIAS_OFFSET)");
+    }
+    offset.unwrap_or(0.0)
+});
+
 impl UpscaleCamera {
     /// A camera cut: the history is reset. A change of upscaler or of its quality is one too
     /// (for FSR, its quality was always one).
@@ -403,7 +417,7 @@ pub(crate) fn prepare(
         }
         // Bevy applies its projection jitter with the opposite displacement sign.
         jitter.offset = -jitter_offset(camera.frame, policy.jitter_phases);
-        bias.0 = policy.mip_bias;
+        bias.0 = policy.mip_bias + *UPSCALER_MIP_BIAS_OFFSET;
         // The ambient occlusion: at the render size before the upscaler (ssao.rs
         // `ao_before_fsr`), or with `NVF_AO_BEFORE_FSR=0` after tonemapping, from the depth
         // prepass drawn at the render size and expanded by nearest texels

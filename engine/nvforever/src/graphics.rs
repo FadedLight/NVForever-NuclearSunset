@@ -193,6 +193,15 @@ pub struct Graphics {
     /// Strip's neon at night, `post.rs` `BrightPass`; on in vanilla).
     pub neon_glow: bool,
     pub sharpen: bool,
+    /// Clarity (Nuclear Sunset fork, `post.rs` [`crate::post::CLARITY`]).
+    pub clarity: bool,
+    /// Local contrast and bump detail (Nuclear Sunset fork, `post.rs`).
+    pub local_contrast: bool,
+    pub bump_detail: bool,
+    /// Ambient light, the wider clarity and depth cues (Nuclear Sunset fork, `post.rs`).
+    pub ambient_light: bool,
+    pub clarity_wide: bool,
+    pub depth_cues: bool,
     pub anisotropic: bool,
     pub screen_aa: ScreenAa,
     /// The requested temporal upscaler (`upscaler.rs`), the one setting for FSR and DLSS. What
@@ -357,6 +366,14 @@ impl Graphics {
             eye_adaptation: true,
             neon_glow: true,
             sharpen: on,
+            // The old, finer Clarity is not part of the enhanced look: Clarity (the wide
+            // one) is [the owner, 2026-12-03].
+            clarity: false,
+            local_contrast: on,
+            bump_detail: on,
+            ambient_light: on,
+            clarity_wide: on,
+            depth_cues: on,
             anisotropic: on,
             // Anti-aliasing after the picture is the other choice to multisampling, not
             // part of the enhanced look: temporal softens textures while the view moves,
@@ -429,6 +446,12 @@ impl Graphics {
             "neon-glow" => &mut self.neon_glow,
             "water-mirror" => &mut self.water_mirror,
             "sharpen" => &mut self.sharpen,
+            "clarity" => &mut self.clarity,
+            "local-contrast" => &mut self.local_contrast,
+            "bump-detail" => &mut self.bump_detail,
+            "ambient-light" => &mut self.ambient_light,
+            "clarity-wide" => &mut self.clarity_wide,
+            "depth-cues" => &mut self.depth_cues,
             "anisotropic" => &mut self.anisotropic,
             "light-shafts" => &mut self.light_shafts,
             "water-reflections" => &mut self.water_reflections,
@@ -801,10 +824,12 @@ impl Plugin for GraphicsPlugin {
         app.insert_resource(g)
             .insert_resource(MsaaSetting(self.1))
             .insert_resource(DirectionalLightShadowMap { size: SHADOW_MAP })
-            .add_plugins((crate::ssao::SsaoPlugin, crate::ssgi::SsgiPlugin, crate::post::PostPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, crate::heat_haze::HeatHazePlugin, crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin, crate::upscaler::sgsr2::Sgsr2Plugin))
+            .add_plugins((crate::ssao::SsaoPlugin, crate::ssgi::SsgiPlugin, crate::post::PostPlugin, crate::hot_tune::HotTunePlugin, crate::nvr_look::NvrLookPlugin, crate::height_fog::HeightFogPlugin, crate::cinema::CinemaPlugin, crate::taa::TaaPlugin, crate::shafts::ShaftsPlugin, crate::heat_haze::HeatHazePlugin, crate::upscaler::prep::PrepPlugin, crate::fsr::FsrPlugin, crate::dlss::DlssPassPlugin, crate::upscaler::sgsr2::Sgsr2Plugin))
             .add_systems(Startup, |g: Res<Graphics>| info!("graphics: {}", g.describe()))
             .add_systems(Update, (crate::upscaler::follow_request, apply, sun_shadow_key.pipe(sun_shadow_quality).after(crate::sky::update_sky)).chain())
             .add_systems(PostUpdate, log_shadow_map.before(bevy::light::SimulationLightSystems::UpdateDirectionalLightCascades));
+        #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
+        app.add_plugins(crate::hot_shaders::HotShadersPlugin);
         if let Some(ft) = self.2.clone().filter(|f| f.every > 0.0) {
             // GPU time per render pass (timestamp queries), logged with the frame time.
             ensure_render_diagnostics(app);
@@ -877,6 +902,11 @@ impl Plugin for GraphicsPlugin {
                     let fsr: Vec<String> = passes.iter().filter_map(|(n, t)| n.strip_prefix("nvf_fsr_3_1/").map(|part| format!("{part} {t:.3}"))).collect();
                     if !fsr.is_empty() {
                         info!("gpu time in FSR: {}", fsr.join(", "));
+                    }
+                    // The screen-space bounce light's stages (ssgi.rs sub-spans, #5222).
+                    let ssgi: Vec<String> = passes.iter().filter_map(|(n, t)| n.strip_prefix("nvf_ssgi/").map(|part| format!("{part} {t:.3}"))).collect();
+                    if !ssgi.is_empty() {
+                        info!("gpu time in SSGI: {}", ssgi.join(", "));
                     }
                     // The player's fixed steps over the whole period (none logged when no
                     // frame was played).
@@ -1119,7 +1149,11 @@ fn apply(
     mut done: Local<Option<(Graphics, Msaa, bool, UpscalerChoice, Vec<Entity>, bool, bool)>>,
     work: Option<ResMut<crate::quality_probe::Work>>,
     air: Option<Res<crate::medium_air_demand::AirWanted>>,
+    // The post passes' strengths (post.rs `PostStrength`: the strength sliders and the live
+    // tune file); a change re-applies as a switch does.
+    (strength, mut last_strength): (Option<Res<crate::post::PostStrength>>, Local<Option<crate::post::PostStrength>>),
 ) {
+    let strength = strength.as_deref().copied().unwrap_or_default();
     let cam_count = cams.iter().count();
     if cam_count == 0 {
         return;
@@ -1147,9 +1181,10 @@ fn apply(
     // counts as off. Track `hdr` so live Display-page HDR switches re-apply `Hdr` (#5065).
     let air = air.is_some_and(|a| a.0);
     let hdr = crate::hdr::on();
-    if aa_matches && done.as_ref().is_some_and(|(d, m, supported, effective, previous, was_air, was_hdr)| *d == *g && *m == msaa.0 && *supported == fsr_support.0 && *effective == upscaler && *previous == entities && *was_air == air && *was_hdr == hdr) {
+    if aa_matches && done.as_ref().is_some_and(|(d, m, supported, effective, previous, was_air, was_hdr)| *d == *g && *m == msaa.0 && *supported == fsr_support.0 && *effective == upscaler && *previous == entities && *was_air == air && *was_hdr == hdr) && *last_strength == Some(strength) {
         return;
     }
+    *last_strength = Some(strength);
     let first = done.is_none();
     let msaa_changed = done.as_ref().is_some_and(|(previous, saved, _, effective, ..)| {
         let previous_effective = if previous.screen_aa == ScreenAa::Off && *effective == UpscalerChoice::Off { *saved } else { Msaa::Off };
@@ -1170,8 +1205,9 @@ fn apply(
             e.remove::<AmbientOcclusion>();
         }
         // FSR already runs its own RCAS sharpening; do not sharpen the picture twice.
-        if g.bloom || (g.sharpen && fsr.is_none()) {
-            e.insert(PostEffects::new_with_hdr_glow(g.bloom, g.sharpen && fsr.is_none(), nvf_assets::authored::physical_pbr() && g.glow));
+        if g.bloom || g.clarity || g.local_contrast || g.bump_detail || g.ambient_light || g.clarity_wide || g.depth_cues || (g.sharpen && fsr.is_none()) {
+            e.insert(PostEffects::new_with_hdr_glow(g.bloom, g.sharpen && fsr.is_none(), nvf_assets::authored::physical_pbr() && g.glow).with_clarity(g.clarity).with_detail(g.local_contrast, g.bump_detail).with_look(g.ambient_light, g.clarity_wide, g.depth_cues).scaled(&strength));
+            info!("graphics: post passes on camera {cam:?}: bloom {}, sharpen {}, clarity {}, local contrast {}, bump detail {}, ambient light {}, wide clarity {}, depth cues {}; strengths {strength:?}", g.bloom, g.sharpen && fsr.is_none(), g.clarity, g.local_contrast, g.bump_detail, g.ambient_light, g.clarity_wide, g.depth_cues);
         } else {
             e.remove::<PostEffects>();
         }
@@ -1267,6 +1303,9 @@ fn apply(
         } else {
             e.remove::<LightShafts>();
         }
+        // Height fog: strength from the load order's NVR settings (none without them,
+        // height_fog.rs); needs the depth prepass, so nothing is drawn on a camera without one.
+        e.insert(crate::height_fog::HeightFog::default());
         if g.heat_haze {
             e.insert(crate::heat_haze::HeatHaze::default());
         } else {

@@ -993,7 +993,34 @@ impl Ui {
     #[track_caller]
     pub fn load_menu(&mut self, src: &dyn Source, path: &str) -> Result<TileId, String> {
         self.entered("load_menu");
-        let doc = self.read_doc(src, path).ok_or_else(|| format!("{path}: not found"))?;
+        let mut doc = self.read_doc(src, path).ok_or_else(|| format!("{path}: not found"))?;
+        let name = doc
+            .nodes
+            .iter()
+            .find_map(|n| match n {
+                Node::Element(e) if e.is("menu") => Some(e.attr("name").unwrap_or("").to_string()),
+                _ => None,
+            })
+            .ok_or_else(|| format!("{path}: no <menu> element"))?;
+        // Nuclear Sunset fork: a UIO line whose tile is named only inside one of the menu's
+        // templates (Pip-Boy UI Tweaks' `cm_itemdata`, `bm_itemdata`, `rm_itemdata`, the stats
+        // list's `stats_list_template_extra`) has no tile until the template is used, so it is
+        // patched into the template's body here, before the menu is built, as prefab targets
+        // already are (`read_doc`) [observed: 2026-11-28 run, those lines "target missing"
+        // although their menus were loaded].
+        let mut in_templates = Vec::new();
+        for (i, decision) in self.uio.decisions.iter_mut().enumerate() {
+            let Some(tile) = decision.entry.tile.as_deref() else { continue };
+            if !decision.enabled || !matches!(&decision.entry.target, crate::uio::Target::Menu(n) if n.eq_ignore_ascii_case(&name)) {
+                continue;
+            }
+            if let Some(nodes) = template_named_nodes(&mut doc.nodes, tile, false) {
+                nodes.push(uio_include(&decision.entry.include));
+                decision.applied += 1;
+                decision.reason = "applied".into();
+                in_templates.push(i);
+            }
+        }
         let menu = doc
             .nodes
             .iter()
@@ -1002,7 +1029,6 @@ impl Ui {
                 _ => None,
             })
             .ok_or_else(|| format!("{path}: no <menu> element"))?;
-        let name = menu.attr("name").unwrap_or("").to_string();
         if let Some(old) = self.menu(&name) {
             self.unload_tile(old);
         }
@@ -1015,7 +1041,7 @@ impl Ui {
             .decisions
             .iter()
             .enumerate()
-            .filter(|(_, d)| d.enabled && matches!(&d.entry.target, crate::uio::Target::Menu(n) if n.eq_ignore_ascii_case(&name)))
+            .filter(|(i, d)| d.enabled && !in_templates.contains(i) && matches!(&d.entry.target, crate::uio::Target::Menu(n) if n.eq_ignore_ascii_case(&name)))
             .map(|(i, d)| (i, d.entry.clone()))
             .collect();
         for (i, entry) in entries {
@@ -1589,6 +1615,55 @@ impl Ui {
         let v = self.tile(t).traits[k].value.num() + by;
         self.set_at(t, k, Value::Num(v));
         true
+    }
+
+    /// A script's write by path (`SetUIFloat`, `SetUIFloatAlt`, `SetUIString`,
+    /// `SetUIStringEx`, `SetUIStringAlt`): the trait gives up its file's expression, so a
+    /// later change in what that expression read does not work the script's value out
+    /// again. The trait stays a plain value until its menu file is loaded again. The
+    /// engine's own writes ([`Ui::set`], [`Ui::set_trait`]) keep the expression. False when
+    /// the path names no trait, as [`Ui::set`].
+    /// [hypothesis, from the original's behaviour with mods made for it: its HUD writes the
+    /// pieces' `visible` (0 under a menu, hud.md §14.3; `ReticleCenter` 0 while aiming,
+    /// §14.1), yet a mod tile whose `visible` copies those pieces and that its scripts hide
+    /// with `SetUIFloat … visible 0` stays hidden there after a menu closes (Forced Entry's
+    /// `S6S\ForcedEntry.xml`, shown only on a locked object under the crosshair). Held only
+    /// until the sources changed, NVForever showed it again with its file text
+    /// ("HP: 0/100") over rocks and open ground. menu-xml.md §6 open question 3.]
+    pub fn set_by_script(&mut self, path: &str, count: Count, v: Value) -> bool {
+        let Some((t, k)) = self.find_trait_counted_cached(path, count) else { return false };
+        self.drop_expression(t, k);
+        self.set_at(t, k, v);
+        true
+    }
+
+    /// `ModUIFloat`: adds to a trait by path as [`Ui::mod_float`], the trait kept as a
+    /// script's write ([`Ui::set_by_script`]).
+    pub fn mod_float_by_script(&mut self, path: &str, by: f64) -> bool {
+        let Some((t, k)) = self.find_trait_counted_cached(path, Count::FromLast) else { return false };
+        let v = self.tile(t).traits[k].value.num() + by;
+        self.drop_expression(t, k);
+        self.set_at(t, k, Value::Num(v));
+        true
+    }
+
+    /// Makes an expression trait a plain value holding what it holds now [design]: its
+    /// subscriptions forgotten and its sources cleared, so no update works it out again.
+    /// Nothing for a plain trait.
+    fn drop_expression(&mut self, t: TileId, k: usize) {
+        let slot = t.index as usize;
+        if self.tiles[slot].traits[k].expr.is_none() {
+            return;
+        }
+        self.forget_expression(t, k as u32);
+        let tr = &mut self.tiles[slot].traits[k];
+        tr.expr = None;
+        tr.sources.clear();
+        tr.struct_deps.clear();
+        tr.seen_valid = false;
+        self.tiles[slot].unmark_expr_trait(k as u32);
+        let key = (t.index, k as u32);
+        self.dirty_exprs.retain(|d| *d != key);
     }
 
     /// Sets a tile's trait by name, making it when it is not there (the engine's own
@@ -2573,6 +2648,24 @@ fn named_nodes<'a>(nodes: &'a mut [Node], name: &str) -> Option<&'a mut Vec<Node
                 return Some(&mut e.children);
             }
             if let Some(found) = named_nodes(&mut e.children, name) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// The children of the tile named `name` inside a `<template>`'s body (`in_template`: the
+/// search is inside one already); `None` when no template holds such a tile. A tile of that
+/// name outside every template is left to the built menu's own search.
+fn template_named_nodes<'a>(nodes: &'a mut [Node], name: &str, in_template: bool) -> Option<&'a mut Vec<Node>> {
+    for node in nodes {
+        if let Node::Element(e) = node {
+            if in_template && is_tile(e) && e.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(name)) {
+                return Some(&mut e.children);
+            }
+            let inside = in_template || e.is("template");
+            if let Some(found) = template_named_nodes(&mut e.children, name, inside) {
                 return Some(found);
             }
         }

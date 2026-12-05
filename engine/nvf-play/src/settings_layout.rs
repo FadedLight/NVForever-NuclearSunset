@@ -483,6 +483,21 @@ mod shared_table_tests {
         ("eye-adaptation", "Graphics"),
         ("neon-glow", "Graphics"),
         ("sharpen", "Graphics"),
+        ("clarity", "Graphics"),
+        ("local-contrast", "Graphics"),
+        ("bump-detail", "Graphics"),
+        ("bloom-strength", "Graphics"),
+        ("sharpen-strength", "Graphics"),
+        ("clarity-strength", "Graphics"),
+        ("local-contrast-strength", "Graphics"),
+        ("bump-detail-strength", "Graphics"),
+        ("ambient-light", "Graphics"),
+        ("clarity-wide", "Graphics"),
+        ("depth-cues", "Graphics"),
+        ("ambient-light-strength", "Graphics"),
+        ("clarity-wide-strength", "Graphics"),
+        ("depth-cues-strength", "Graphics"),
+        ("rework-look", "Graphics"),
         ("anisotropic", "Graphics"),
         ("authored-materials", "Graphics"),
         ("authored-reflections", "Graphics"),
@@ -512,6 +527,8 @@ mod shared_table_tests {
         ("water-effects", "Graphics"),
         ("water-mirror", "Graphics"),
         ("quality", "Graphics"),
+        ("texture-size-limit", "Graphics"),
+        ("gpu-memory", "Graphics"),
         ("volume-master", "Sound"),
         ("volume-music", "Sound"),
         ("volume-footstep", "Sound"),
@@ -525,6 +542,7 @@ mod shared_table_tests {
         ("god-mode", "Debug"),
         ("navmesh", "Debug"),
         ("terrain-wireframe", "Debug"),
+        ("collision-view", "Debug"),
         ("send-reports", "Reports"),
         ("reports-delete", "Reports"),
         ("coop", "Gameplay"),
@@ -660,7 +678,8 @@ mod shared_table_tests {
         place-marker-here-says repeat-activate-takes-only hi-res-npc-weapons empty-reload-swaps-ammo keep-chosen-ammo \
         objectives-on-arrival objectives-gap sleep-in-owned-beds power-armor-no-training \
         sleep-misc-stat-requires-duration revive-on-cell-change no-self-explosion-non-hostiles grabbing-is-theft-min-value \
-        sneak-run-ap-cost sneak-run-ap-endurance no-lock-encounter-zone-levels faster-sleep-wait wasd-as-arrow-keys crafted-item-health-pct";
+        sneak-run-ap-cost sneak-run-ap-endurance no-lock-encounter-zone-levels faster-sleep-wait wasd-as-arrow-keys crafted-item-health-pct \
+        no-invisible-walls outdoor-fog-distance";
 
     /// [`TWEAK_ROWS`] as keys, under the Tweaks tab's group.
     pub(super) fn tweak_rows() -> Vec<(&'static str, &'static str)> {
@@ -786,7 +805,7 @@ mod shared_table_tests {
             keys(&list, &l, NVF_FEATURES_TAB),
             ["[Advanced Movement]", "advanced-movement", "movement-weight", "", "[Gameplay]", "movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "poker-tables", "PipBoyGlance", "", "[Visual Only]", "weapon-inertia", "animation-smoothing", "camera-motion", "", "[World Interaction]", "grass-fire", "light-campfires", "", "[Quick Loot]", "quick-loot", "quick-loot-scale", "quick-loot-background", "quick-loot-weight", "quick-loot-value", "quick-loot-value-per-weight"]
         );
-        assert_eq!(keys(&list, &l, "Debug"), ["overlay", "hit-markers", "god-mode", "navmesh", "terrain-wireframe", "scope-3d"]);
+        assert_eq!(keys(&list, &l, "Debug"), ["overlay", "hit-markers", "god-mode", "navmesh", "terrain-wireframe", "collision-view", "scope-3d"]);
         let at = |k: &str| l.placement_of(list.iter().position(|s| s.key == k).unwrap()).unwrap().path();
         // The Tweaks tab without #1892: the flashlight's category alone.
         let mut flashlight = vec!["[Flashlight]"];
@@ -1173,7 +1192,7 @@ mod android_profile_tests {
             keys(&list, &l, NVF_FEATURES_TAB),
             ["[Advanced Movement]", "advanced-movement", "movement-weight", "", "[Gameplay]", "movement-inertia", "weapon-handling", "advanced-recoil", "sprint", "poker-tables", "PipBoyGlance", "", "[Visual Only]", "weapon-inertia", "animation-smoothing", "camera-motion", "", "[World Interaction]", "grass-fire", "light-campfires", "", "[Quick Loot]", "quick-loot", "quick-loot-scale", "quick-loot-background", "quick-loot-weight", "quick-loot-value", "quick-loot-value-per-weight"]
         );
-        assert_eq!(keys(&list, &l, "Debug"), ["overlay", "hit-markers", "god-mode", "navmesh", "terrain-wireframe", "scope-3d"]);
+        assert_eq!(keys(&list, &l, "Debug"), ["overlay", "hit-markers", "god-mode", "navmesh", "terrain-wireframe", "collision-view", "scope-3d"]);
         // The Tweaks tab holds the flashlight's category alone (#3280), no #1892 tweak.
         let mut flashlight = vec!["[Flashlight]"];
         flashlight.extend(FLASHLIGHT_ROWS);

@@ -122,6 +122,11 @@ pub fn steps(key: &str) -> Option<Vec<String>> {
         // The light in the air's strength, 0 % to 200 % in steps of 10 (engine
         // settings.rs `air_strength_slider`: the stored part is strength / 2).
         "volumetric-light-strength" => Some((0..21).map(|i| format!("{}%", 10 * i)).collect()),
+        // The post passes' strengths, 0 % to 200 % in steps of 5 (engine settings.rs
+        // `post_strength_slider`: the stored part is strength / 2).
+        "bloom-strength" | "sharpen-strength" | "clarity-strength" | "local-contrast-strength" | "bump-detail-strength" | "ambient-light-strength" | "clarity-wide-strength" | "depth-cues-strength" => {
+            Some((0..41).map(|i| format!("{}%", 5 * i)).collect())
+        }
         // The Custom difficulty's three: 50-300% in steps of 5 (nvf-play difficulty.rs).
         "difficulty-player-damage" | "difficulty-npc-damage" | "difficulty-kill-xp" => Some((0..51).map(|i| format!("{}%", 50 + 5 * i)).collect()),
         k if colour_of_part(k).is_some() => Some((0..=255).map(|i: u32| i.to_string()).collect()),

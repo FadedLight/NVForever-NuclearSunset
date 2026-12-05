@@ -135,6 +135,12 @@ impl Default for SaveConfig {
 }
 
 impl SaveConfig {
+    /// No saves at all: no folder (a save by name fails, said so) and every autosave off
+    /// (a benchmark's play mode, `crate::BenchmarkRun`).
+    pub fn none() -> SaveConfig {
+        SaveConfig { dir: None, autosave_travel: false, autosave_fast_travel: false, autosave_wait: false, autosave_sleep: false, autosave_scripts: false }
+    }
+
     /// Saves in `dir`, every autosave switch on.
     pub fn with_dir(dir: Option<PathBuf>) -> SaveConfig {
         SaveConfig { dir, autosave_travel: true, autosave_fast_travel: true, autosave_wait: true, autosave_sleep: true, autosave_scripts: true }
@@ -632,6 +638,11 @@ pub fn not_now(world: &World) -> Option<String> {
     if rt.game.dialogue.is_some() {
         return Some("in a conversation".into());
     }
+    // The test room (`crate::test_room`) is rebuilt on every visit and never saved. A
+    // co-op guest standing in it still saves: that save is its own game, not the room.
+    if crate::test_room::stands_in_room(world) && world.get_resource::<SoloBase>().is_none_or(|s| s.0.is_none()) {
+        return Some("in the test room".into());
+    }
     // A box answered and never read by its script is not on screen (#1649).
     if rt.game.menu.is_some() || rt.game.message_box.as_ref().is_some_and(|b| b.waiting()) {
         return Some("a script's menu or message box is open".into());
@@ -736,7 +747,7 @@ fn save_now(world: &mut World, r: &SaveRequest) -> Result<(), String> {
     let engine = engine_snapshot(world);
     let mut header = header(world, r.kind, &game, &engine);
     // A co-op guest's save: its own game, with the character as it is now.
-    let (game, engine) = match world.get_resource::<SoloBase>().and_then(|s| s.0.as_deref()) {
+    let (mut game, engine) = match world.get_resource::<SoloBase>().and_then(|s| s.0.as_deref()) {
         Some(solo) => {
             let mut e = solo.engine.clone();
             (e.third_person, e.distance, e.sneak, e.always_run, e.flashlight, e.magazine) = (engine.third_person, engine.distance, engine.sneak, engine.always_run, engine.flashlight, engine.magazine);
@@ -756,6 +767,13 @@ fn save_now(world: &mut World, r: &SaveRequest) -> Result<(), String> {
         }
         None => (game, engine),
     };
+    // Nothing the test room put up goes into a save, wherever the player saves from.
+    if let Some(room) = world.get_resource::<SimState>().and_then(crate::test_room::room_cell) {
+        let left_out = game.sim.leave_out_created_in(room);
+        if left_out > 0 {
+            info!("save: {left_out} test room reference(s) left out");
+        }
+    }
     let refs = game.sim.refs.len();
     let body = SaveBody { format: BODY_FORMAT.into(), game, engine };
     let snapshot_ms = t0.elapsed().as_secs_f64() * 1e3;

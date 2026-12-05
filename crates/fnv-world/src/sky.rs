@@ -862,7 +862,34 @@ pub fn water(lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<Water> {
             };
         }
     }
+    // Nuclear Sunset fork: an override whose three colours are all black takes them from
+    // the last earlier definition that has some [observed 2026-11-28: NS Weather.esp's
+    // NVCleanWater (0x001009CA, the water under Lake Mead) and Potomac (0x00030009) keep the
+    // masters' fog and noise values but store shallow, deep and reflection as 0, 0, 0, and
+    // the camera under Lake Mead logged under-water fog (0, 0, 0); with this it logs the
+    // master's NVCleanWater colours, shallow (52, 75, 66) and deep (22, 41, 34)]
+    // [hypothesis: black on all three is an unset colour in an edited copy, not a black
+    // lake, since the modlist plays with a lit lake on the original].
+    if w.shallow == [0; 3] && w.deep == [0; 3] && w.reflection == [0; 3] {
+        if let Some((shallow, deep, reflection)) = earlier_colours(lo, schema, fid) {
+            (w.shallow, w.deep, w.reflection) = (shallow, deep, reflection);
+        }
+    }
     Some(w)
+}
+
+/// The shallow, deep and reflection colours of `fid`'s latest definition before the
+/// winner whose colours are not all black.
+fn earlier_colours(lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<([u8; 3], [u8; 3], [u8; 3])> {
+    let defs = lo.index.get(&fid)?;
+    defs.iter().rev().skip(1).find_map(|d| {
+        let pi = d.plugin as usize;
+        let f = Fields::new(lo.records[pi][d.ordinal as usize], pi, schema).ok()?;
+        let dn = f.get(b"DNAM")?;
+        let c = |k: &str| dn.get(k).and_then(byte_color).unwrap_or_default();
+        let found = (c("shallow_color"), c("deep_color"), c("reflection_color"));
+        (found != ([0; 3], [0; 3], [0; 3])).then_some(found)
+    })
 }
 
 impl Water {

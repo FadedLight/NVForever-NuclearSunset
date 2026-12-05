@@ -35,6 +35,8 @@ struct NvfSunVisibility {
     // / depth over 8 in place of K); y: debug view (0 off, 1 cloud K, 2 terrain T,
     // 3 combined V).
     mode: vec4<u32>,
+    // Wet World (Nuclear Sunset fork): x how wet (0..1), yzw the wet colour multiplier.
+    wet: vec4<f32>,
     // The cloud from the light volume (mask bit 4): x its strength (the weather's, the same
     // setting), y, z the sine of the light's elevation from which its shadow starts and at which
     // it is whole; w unused.
@@ -272,4 +274,16 @@ fn nvf_sun_debug_value(parts: vec4<f32>) -> f32 {
             return parts.w;
         }
     }
+}
+
+// Wet World (Nuclear Sunset fork; sun_visibility.rs `SunVisibility::wet`): how wet a surface
+// with world normal `n` is, the most on what faces straight up, none on what faces sideways
+// or down [engineering choice: rain wets tops and ground first].
+fn nvf_wetness(n: vec3<f32>) -> f32 {
+    return nvf_sun.wet.x * smoothstep(0.35, 0.85, n.y);
+}
+
+// The colour a fully wet surface is multiplied by.
+fn nvf_wet_tint() -> vec3<f32> {
+    return nvf_sun.wet.yzw;
 }

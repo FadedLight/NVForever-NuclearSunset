@@ -608,8 +608,122 @@ table in `crates/nvf-settings-layout/src/lib.rs`, which the launcher follows too
 
 - On the page: On: the final picture is sharpened where it has little contrast
   (contrast-adaptive sharpening).
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `sharpen-strength`: Sharpening strength
+
+- On the page: How strongly Sharpening sharpens: 100% as tuned, 0% none, up to 200%.
+- 0 % to 200 % in steps of 5 %, 100 % by default; greyed while Sharpening is off. Also set
+  live by the tune file (`nvforever-tune.ini`, see docs/hot-tune.md).
+- More: NUCLEAR-SUNSET.md (the owner's look as built-in passes)
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `clarity`: Clarity (old)
+
+- On the page: On: the first, finer clarity: what is darker than its surroundings is shaded
+  a little deeper. It can make cloud edges look odd; Clarity (the wider one) is the one the
+  rework look uses. Off in the enhanced look.
+- Command-line switches: `--graphics`
+- More: NUCLEAR-SUNSET.md (the owner's look as built-in passes)
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `clarity-strength`: Clarity (old) strength
+
+- On the page: How strongly Clarity (old) deepens the shade: 100% as tuned, 0% none, up to 200%.
+- 0 % to 200 % in steps of 5 %, 100 % by default; greyed while Clarity (old) is off. Also set
+  live by the tune file (`nvforever-tune.ini`, see docs/hot-tune.md).
+- More: NUCLEAR-SUNSET.md (the owner's look as built-in passes)
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `local-contrast`: Local contrast
+
+- On the page: On: each pixel stands a little further from its surroundings where they are
+  even, so surfaces read with more detail; strong edges keep their look.
+- Command-line switches: `--graphics`
+- More: NUCLEAR-SUNSET.md (the owner's look as built-in passes)
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `local-contrast-strength`: Local contrast strength
+
+- On the page: How strongly Local contrast lifts surface detail: 100% as tuned, 0% none, up to 200%.
+- 0 % to 200 % in steps of 5 %, 100 % by default; greyed while Local contrast is off. Also set
+  live by the tune file (`nvforever-tune.ini`, see docs/hot-tune.md).
+- More: NUCLEAR-SUNSET.md (the owner's look as built-in passes)
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `bump-detail`: Bump detail
+
+- On the page: On: flat textures get a light relief, as if lit from the upper left, so they
+  read with a little depth.
+- Command-line switches: `--graphics`
+- More: NUCLEAR-SUNSET.md (the owner's look as built-in passes)
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `bump-detail-strength`: Bump detail strength
+
+- On the page: How strongly Bump detail adds relief: 100% as tuned, 0% none, up to 200%.
+- 0 % to 200 % in steps of 5 %, 100 % by default; greyed while Bump detail is off. Also set
+  live by the tune file (`nvforever-tune.ini`, see docs/hot-tune.md).
+- More: NUCLEAR-SUNSET.md (the owner's look as built-in passes)
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `ambient-light`: Ambient light
+
+- On the page: On: a soft light gathered from the surroundings lies over the picture, more where they
+  are bright, with a little more colour in dull tones.
+- Command-line switches: `--graphics`
+- More: NUCLEAR-SUNSET.md (the owner's look as built-in passes)
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `ambient-light-strength`: Ambient light strength
+
+- On the page: How strongly Ambient light glows: 100% as tuned, 0% none, up to 200%.
+- 0 % to 200 % in steps of 5 %, 100 % by default; greyed while Ambient light is off. Also set
+  live by the tune file (`nvforever-tune.ini`, see docs/hot-tune.md).
+- More: NUCLEAR-SUNSET.md (the owner's look as built-in passes)
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `clarity-wide`: Clarity
+
+- On the page: On: a wide clarity on the mid tones, so shapes and shade read more clearly.
+  (Called Clarity 2 before 2026-12-04; the key is unchanged.)
+- Command-line switches: `--graphics`
+- More: NUCLEAR-SUNSET.md (the owner's look as built-in passes)
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `clarity-wide-strength`: Clarity strength
+
+- On the page: How strongly Clarity deepens the mid tones: 100% as tuned, 0% none, up to 200%.
+- 0 % to 200 % in steps of 5 %, 100 % by default; greyed while Clarity is off. Also set
+  live by the tune file (`nvforever-tune.ini`, see docs/hot-tune.md).
+- More: NUCLEAR-SUNSET.md (the owner's look as built-in passes)
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `depth-cues`: Depth cues
+
+- On the page: On: what lies below its surroundings is shaded a little, so the edges between near and
+  far shapes read more clearly.
+- Command-line switches: `--graphics`
+- More: NUCLEAR-SUNSET.md (the owner's look as built-in passes)
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `depth-cues-strength`: Depth cues strength
+
+- On the page: How strongly Depth cues shade: 100% as tuned, 0% none, up to 200%.
+- 0 % to 200 % in steps of 5 %, 100 % by default; greyed while Depth cues is off. Also set
+  live by the tune file (`nvforever-tune.ini`, see docs/hot-tune.md).
+- More: NUCLEAR-SUNSET.md (the owner's look as built-in passes)
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `rework-look`: Whole rework look
+
+- On the page: On: Clarity, Local contrast, Bump detail, Ambient light and Depth cues all on
+  (Clarity (old) off); off: all off. Each can still be set on its own. Shows on while all
+  five are on.
+- Command-line switches: `--graphics`
+- More: NUCLEAR-SUNSET.md (the owner's look as built-in passes)
 - Registered in `engine/nvforever/src/settings.rs`
 
 ## Display › Frame Generation and Latency
@@ -1192,6 +1306,7 @@ below cover them all.
   TAA).
 - Shown as a list since the menu overhaul; an older slider number in the INI still loads as
   the nearest choice.
+- Command-line switches: `--graphics-only` (`shadow-filter-hardware`, `shadow-filter-temporal`)
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `shadow-resolution`: Shadow resolution
@@ -1224,7 +1339,7 @@ below cover them all.
 
 - On the page: On: the sun's shadows reach half as far again as the shadow distance. Costs a
   little frame rate.
-- Command-line switches: `--shadow-distance`, `--graphics`
+- Command-line switches: `--shadow-distance`, `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1318,7 +1433,7 @@ below cover them all.
   enhanced look.
 - Shown as a list since 2026-11-19; an INI written while it was an on/off switch (`1`/`0`,
   true/false, on/off, yes/no) still loads as Quality or Off.
-- Command-line switches: `--graphics`, `--ambient-occlusion`
+- Command-line switches: `--graphics`, `--ambient-occlusion`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1349,7 +1464,7 @@ below cover them all.
 
 - On the page: On: sunlight streams past what stands in front of the sun, stronger the
   hazier the weather's fog. Not in the original.
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1483,8 +1598,16 @@ below cover them all.
 
 - On the page: On: light brighter than a sunlit white wall (the sun, lamps, windows) glows
   into its surroundings, on top of the game's own image space.
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
+- Registered in `engine/nvforever/src/settings.rs`
+
+### `bloom-strength`: Bloom strength
+
+- On the page: How strongly bright light glows with Bloom on: 100% as tuned, 0% none, up to 200%.
+- 0 % to 200 % in steps of 5 %, 100 % by default; greyed while Bloom is off. Also set
+  live by the tune file (`nvforever-tune.ini`, see docs/hot-tune.md).
+- More: NUCLEAR-SUNSET.md (the owner's look as built-in passes)
 - Registered in `engine/nvforever/src/settings.rs`
 
 ### `grade`: Colour grade
@@ -1534,7 +1657,7 @@ below cover them all.
 
 - On the page: On: water the mirrored reflection does not reach (another height, interiors)
   reflects what is on the screen instead of only the sky.
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1616,7 +1739,7 @@ graphics preset leaves the switch off. Enhanced turns it on.
 
 - On the page: On: textures seen at a slant stay sharp further (16x instead of 8x). For
   textures loaded from now on (the cells loaded next).
-- Command-line switches: `--graphics`
+- Command-line switches: `--graphics`, `--graphics-only`
 - More: docs/design/graphics-enhanced.md
 - Registered in `engine/nvforever/src/settings.rs`
 
@@ -1727,6 +1850,46 @@ graphics preset leaves the switch off. Enhanced turns it on.
 - Command-line switches: `--graphics-only` (`--graphics-only mesh-terrain-blend`)
 - More: docs/design/graphics-enhanced.md §3.14
 - Registered in `engine/nvforever/src/settings.rs`
+
+### `texture-size-limit`: Texture size limit
+
+- On the page: Largest texture size loaded. Auto: 2048 on cards under 10 GB, lower when
+  graphics memory runs short. Off: full size. New textures at once, all after a load.
+- In full: a list of Auto, 2048, 1024 and Off, kept as its name; Auto by default [design:
+  owner 2026-11-20]. It is the GPU memory budget's texture cap, until then set only by the
+  `NVF_TEXTURE_CAP` variable: a texture loaded under it leaves out its mip levels larger
+  than the size, so it takes less graphics memory and looks softer up close. Auto: 2048 on a
+  GPU budget under 10 GB (an 8 GB card reads 5.6 to 7.4 GB), none above, and down to 1024 when
+  the game holds over 70 % of the budget. 2048 and 1024 start there, the step to 1024 still
+  guarding a full memory. Off: every texture at full size, no steps, as `NVF_TEXTURE_CAP=off`
+  (on an 8 GB card at 4K, Nuclear Sunset outdoors then ran out of graphics memory [observed
+  2026-11-20]). Textures already loaded keep their size until their cache lets them go, so a
+  change applies in full at the next load or start (loading a save starts the game again).
+  While `NVF_TEXTURE_CAP` is set the variable decides the run and the row is greyed; its own
+  choice is kept for the runs without it. The log says `memory budget: texture size limit
+  <choice>: …` when it is taken. Not a setting of the original's (its launcher's texture size,
+  `iTexMipMapSkip` in the preset files, is not read: docs/spec-notes/quality-presets.md).
+- Registered in `engine/nvforever/src/memory_budget.rs`
+
+### `gpu-memory`: Graphics memory
+
+- On the page: Graphics memory the game plans for. Auto: what the driver reports free for it.
+  A size uses at most that, for sharing the card or testing a smaller one. Never above the
+  driver's.
+- In full: a list of Auto, 4 GB, 6 GB, 8 GB, 12 GB and 16 GB, kept as its name; Auto by
+  default [design: owner 2026-11-27]. The game reads the card's memory budget from the driver
+  at the start (`VK_EXT_memory_budget`: what the process can allocate before allocations may
+  fail or slow down [documented: Vulkan `VkPhysicalDeviceMemoryBudgetPropertiesEXT`]) and
+  sizes its caches to it: the unused models and textures each cache keeps grow with the
+  budget and the RAM past an 8 GB card and 16 GB of RAM (a 16 GB card with 32 GB of RAM keeps
+  twice as many, 4,096 for ten minutes; at most four times), shrink under them, and are
+  pressed near the budget. A size here takes the lower of the driver's budget and that size,
+  as the `NVF_PLAY_TEST_VRAM_MB` test aid does, so the caches, the texture size limit's Auto
+  and the steps that give memory back act as on a card of that size. It never raises the
+  budget past the driver's. Where the budget could not be read, a size is taken at its word,
+  at most 8 GB. The log says `memory budget: graphics memory <choice>: …` when it is taken.
+  Not a setting of the original's.
+- Registered in `engine/nvforever/src/memory_budget.rs`
 
 ### `occlusion-culling`: Occlusion culling
 
@@ -2188,6 +2351,18 @@ brightness, beam and shadows), on their body, and see it change as they change t
 - Command-line switches: `--terrain-wireframe`
 - More: docs/spec-notes/world.md §3 "Smoothing"
 - Registered in `engine/nvforever/src/settings.rs` (drawn by `engine/nvforever/src/terrain_wireframe.rs`)
+
+### `collision-view`: Show collision
+
+- On the page: On: the collision shapes near the camera are drawn as coloured lines, as the
+  console's tcg does. Off by default.
+- In full: the console's `tcg` view as a row [design: owner 2026-11-20]: every collider within
+  3,000 units of the camera (or the radius a `tcg <radius>` gave) drawn as lines coloured by
+  what it is (terrain brown, statics light grey, actors yellow, triggers blue …). Changes at
+  once; the console's `tcg` and the row switch the same view. `NVF_COLLISION_VIEW`, when set,
+  wins over the row's stored state for its run. Costs frame time while on.
+- More: docs/design/console.md
+- Registered in `engine/nvf-play/src/collision_view.rs`
 
 ### `scope-3d`: 3D scopes (test)
 

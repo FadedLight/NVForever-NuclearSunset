@@ -310,6 +310,7 @@ fn remapped_script_block_during_hold_requires_new_contact_after_controls_return(
     app.insert_resource(crate::script_input::ScriptBlocked {
         keys: vec![KeyCode::KeyK],
         mouse: vec![],
+        controls: vec![],
     });
     app.update();
     assert!(app.world().resource::<TouchActivation>().point().is_none());

@@ -242,7 +242,7 @@ impl Game<'_> {
         let key = path.replace('/', "\\").to_ascii_lowercase();
         let seq_key = (actor, first, key.clone());
         if let Some(sequence) = self.anim_paths.sequences.get(&seq_key) {
-            if let Some(sc) = self.anim_paths.sequence_clocks.get(&seq_key) {
+            let t = if let Some(sc) = self.anim_paths.sequence_clocks.get(&seq_key) {
                 if !sc.initialized {
                     return f64::from(-f32::MAX);
                 }
@@ -252,6 +252,15 @@ impl Game<'_> {
                 sc.current_time + dg * freq
             } else {
                 self.script_sequence_clock(actor, first) + sequence.clock_offset
+            };
+            // A clamped (play-once) clip holds its last frame, and its time stays at the
+            // clip's end: Realtime Pip-Boy Map lowers the Pip-Boy when `GetAnimCurrentTime
+            // "RealtimePipBoy\Check.kf" == 2` (the clip is 2.0 s); with the clock running on
+            // past it, the map never went down and the Pip-Boy key stayed disabled
+            // [observed: Nuclear Sunset, 2026-12-03; documented: Gamebryo CLAMP cycle].
+            match self.knvse.sequences.get(&key) {
+                Some(info) if info.cycle == 2 && t.is_finite() && info.frequency > 0.0 && info.end > info.begin => t.min((info.end - info.begin) / info.frequency),
+                _ => t,
             }
         } else {
             self.script_sequence_clock(actor, false) + self.knvse.offsets.get(&(actor, key)).copied().unwrap_or(0.0)

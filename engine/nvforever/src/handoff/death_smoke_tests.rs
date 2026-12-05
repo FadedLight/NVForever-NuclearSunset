@@ -156,11 +156,11 @@ fn unaided_successor_child() {
 #[test]
 fn handoff_retains_existing_exit_and_measuring_exceptions() {
     let mut command = std::process::Command::new("owned-recorder-not-spawned");
-    for key in [EXIT_AID, "NVF_PLAY_TEST_SAMPLE", "NVFOREVER_HOME", "NVF_PLAY_TEST_CONSOLE", "NVF_PLAY_AIDS_FROM_SCRIPTS"] { command.env(key, "sentinel"); }
-    remove_driving_aids(&mut command, [EXIT_AID, "NVF_PLAY_TEST_SAMPLE", "NVFOREVER_HOME", "NVF_PLAY_TEST_CONSOLE", "NVF_PLAY_AIDS_FROM_SCRIPTS"].map(std::ffi::OsString::from));
+    for key in [EXIT_AID, "NVF_PLAY_TEST_SAMPLE", "NVFOREVER_HOME", "NVF_PLAY_TEST_CONSOLE", "NVF_PLAY_AIDS_FROM_SCRIPTS", "NVF_TEST_ROOM"] { command.env(key, "sentinel"); }
+    remove_driving_aids(&mut command, [EXIT_AID, "NVF_PLAY_TEST_SAMPLE", "NVFOREVER_HOME", "NVF_PLAY_TEST_CONSOLE", "NVF_PLAY_AIDS_FROM_SCRIPTS", "NVF_TEST_ROOM"].map(std::ffi::OsString::from));
     let values: std::collections::BTreeMap<_, _> = command.get_envs().collect();
     for key in [EXIT_AID, "NVF_PLAY_TEST_SAMPLE", "NVFOREVER_HOME"] { assert_eq!(values[std::ffi::OsStr::new(key)], Some(std::ffi::OsStr::new("sentinel"))); }
-    for key in ["NVF_PLAY_TEST_CONSOLE", "NVF_PLAY_AIDS_FROM_SCRIPTS"] { assert_eq!(values[std::ffi::OsStr::new(key)], None); }
+    for key in ["NVF_PLAY_TEST_CONSOLE", "NVF_PLAY_AIDS_FROM_SCRIPTS", "NVF_TEST_ROOM"] { assert_eq!(values[std::ffi::OsStr::new(key)], None); }
 }
 
 /// A Python 3 that runs, as a command and its first arguments: `NVF_PYTHON` (or `PYTHON`)

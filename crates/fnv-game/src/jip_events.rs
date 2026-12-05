@@ -250,8 +250,12 @@ fn slots(event: &str) -> &'static [Slot] {
         // `ret=1,0,1,0|n1=1,n2=0|s0=1,qOk=1,arg=10,in=10,post=10`; no DLL, PDB, or
         // third-party source consulted].
         "queststage" => &[Slot::Arg(0), Slot::ExactArg(1)],
-        "controldown" | "controlup" | "triggerdown" | "triggerup" => &[Slot::ExactArg(0)],
-        "useaiditem" | "dialogtopic" | "keydown" | "keyup" | "menuopen" | "menuclose" | "mouseoverchange" => &[Slot::Arg(0)],
+        // A key code of 0 is no key, not "any key": True Leaning's Settings.ini ships
+        // KeyLeft = 0 / KeyRight = 0 for "no lean keys", and every key pressed leaned the
+        // player [observed: Light, 2026-12-04, "some buttons on keyboard cause the lean";
+        // hypothesis: the original treats 0 as no key, as that INI assumes].
+        "controldown" | "controlup" | "triggerdown" | "triggerup" | "keydown" | "keyup" => &[Slot::ExactArg(0)],
+        "useaiditem" | "dialogtopic" | "menuopen" | "menuclose" | "mouseoverchange" => &[Slot::Arg(0)],
         _ => &[],
     }
 }

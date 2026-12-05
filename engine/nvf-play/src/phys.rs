@@ -77,6 +77,8 @@ pub const CELLS_BEHIND_LOADING_SCREEN: usize = 8;
 /// keeps the player's capsule out (or `world.queries()` after `world.update_queries()`).
 #[derive(Resource)]
 pub struct PhysState {
+    /// Increments after physics applies a player travel, including within one space.
+    pub travel_serial: u64,
     pub world: PhysWorld,
     pub stepper: Stepper,
     /// The player's character, once placed.
@@ -100,6 +102,8 @@ pub struct PhysState {
     /// caches keyed on loaded physics refs (e.g. `crate::mines`) never alias equal-length
     /// cell swaps [design].
     ref_cell_or_created_rev: u64,
+    /// Created references held where they were put, and where ([`PhysState::pin_created`]).
+    pinned: HashMap<u32, [f32; 3]>,
     /// Placed references with one dynamic collision object, in the world now.
     pub placed_dynamic: BTreeMap<u32, PlacedDynamic>,
     /// Placed references whose pose [`PhysState::settle_placed`] wrote to the simulation
@@ -232,6 +236,7 @@ fn play_world() -> PhysWorld {
 impl Default for PhysState {
     fn default() -> Self {
         PhysState {
+            travel_serial: 0,
             world: play_world(),
             stepper: Stepper::default(),
             player: None,
@@ -242,6 +247,7 @@ impl Default for PhysState {
             ref_cell: HashMap::new(),
             created: BTreeMap::new(),
             ref_cell_or_created_rev: 0,
+            pinned: HashMap::new(),
             placed_dynamic: BTreeMap::new(),
             moved_now: Vec::new(),
             follow_only: BTreeSet::new(),
@@ -1368,7 +1374,15 @@ impl PhysState {
                 debug!("collision of {form_id:08X} built at scale {}", ctx.sim.ref_scale(form_id));
             }
         } else if self.ref_cell.contains_key(&form_id) && !self.has_collision(form_id) && self.add_ref(ctx, form_id) {
-            debug!("collision of {form_id:08X} restored");
+            // A cell's clutter is added asleep, staying where it was placed; a reference
+            // enabled while the game runs starts awake and falls or settles from there
+            // [hypothesis from the data, #5331: Calvert Mansion's four planks
+            // (DLC04WoodPlank02MSTT, dynamic bodies of mass 10) are placed in mid-air
+            // under the ceiling's hole with the falling-rocks effect and are enabled, by
+            // their enable parent, in the frame the collision marker over the hole is
+            // taken away: asleep they hung there and held up the tribal who drops in].
+            let woken = self.world.wake_ref(form_id);
+            debug!("collision of {form_id:08X} restored{}", if woken > 0 { format!(": {woken} dynamic bodies awake") } else { String::new() });
         }
     }
 
@@ -1605,6 +1619,15 @@ impl PhysState {
         self.bump_ref_cell_or_created();
     }
 
+    /// Hold created reference `id` where it is put, `at`: its collision is built static,
+    /// so it neither falls nor is pushed (the test room's weapons on its walls) [design].
+    /// Asked before its collision is added; kept across resets, so a cell loading again
+    /// holds it too. A reference of that ID elsewhere (a save loaded gives IDs out again)
+    /// is not held.
+    pub fn pin_created(&mut self, id: u32, at: [f32; 3]) {
+        self.pinned.insert(id, at);
+    }
+
     /// Add a created reference's collision: its base form's model at the simulation's
     /// pose, scale 1. Returns whether it now has collision. A model whose collision is
     /// several dynamic bodies falls as one ([`one_dynamic_body`]).
@@ -1634,6 +1657,8 @@ impl PhysState {
             Some((_, o)) => Arc::new(vec![o.clone()]),
             None => objects,
         };
+        let held = self.pinned.get(&id).is_some_and(|at| (0..3).all(|i| (at[i] - s.pos[i]).abs() < 1.0));
+        let objects = if held { Arc::new(held_still(&objects)) } else { objects };
         let pose = RefPose { form_id: id, position: s.pos, rotation: ref_rotation(s.rot), scale: 1.0 };
         // A panic converting or adding the bodies (`nvf_assets::guard`): no collision for
         // this reference, and nothing of it left in the world.
@@ -1907,6 +1932,23 @@ impl PhysState {
         b.jump = false;
         b.lift = Default::default();
         b.sink = drawn_sink(&b.ch, self.drawn_ground(&b.ch));
+        self.npcs.insert(id, b);
+        true
+    }
+
+    /// Give actor `id` a character at `feet` itself, in the air: nothing is looked for
+    /// under it, and the physics steps drop it (an actor whose floor has gone,
+    /// nvforever `residents`: `Core::fall`). False when it has one already or the
+    /// collision around `feet` is not loaded.
+    pub fn add_npc_in_air(&mut self, id: u32, feet: [f32; 3]) -> bool {
+        if self.npcs.contains_key(&id) || !self.ready_at(feet) {
+            return false;
+        }
+        let params = npc_params(self.actor_heights.get(&id).copied());
+        let mut ch = self.world.add_character(id, params, feet);
+        ch.ignore_layers = fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes());
+        let standing_height = ch.params.height;
+        let b = NpcBody { prev_feet: ch.feet, ch, velocity: [0.0, 0.0], jump: false, sink: 0.0, lift: Default::default(), standing_height, sneak_crouch: false };
         self.npcs.insert(id, b);
         true
     }
@@ -2251,6 +2293,7 @@ fn travel(
     let feet = phys.player.as_ref().map_or(t.feet, |c| c.feet);
     player.feet = feet;
     player.placed = Some(feet);
+    phys.travel_serial = phys.travel_serial.wrapping_add(1);
     player.heading = t.heading_deg.to_radians();
     if let Some(p) = t.pitch_deg {
         player.pitch = p.to_radians().clamp(-crate::player::MAX_PITCH, crate::player::MAX_PITCH);
@@ -2547,4 +2590,9 @@ pub fn one_dynamic_body(objects: &[fnv_collide::CollisionObject]) -> Option<fnv_
         shape: Arc::new(fnv_collide::Shape::Compound { children }),
         ..first.clone()
     })
+}
+
+/// `objects` with every dynamic body made static, where it stands.
+pub fn held_still(objects: &[fnv_collide::CollisionObject]) -> Vec<fnv_collide::CollisionObject> {
+    objects.iter().map(|o| fnv_collide::CollisionObject { motion: if o.motion == Motion::Dynamic { Motion::Static } else { o.motion }, ..o.clone() }).collect()
 }

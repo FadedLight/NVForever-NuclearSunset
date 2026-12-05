@@ -419,6 +419,12 @@ fn blend_colour_scale(a: f32) -> f32 {
 // nor without a prepass. Called in uniform control flow (screen derivatives). Compiled only
 // into the main pass of shapes with a soft distance (NVF_SOFT_FADE); 1 for every other shape,
 // as the select below gives for a distance of 0, without the prepass read (#2868).
+// The near-camera fade of soft shapes (game units from the eye): gone within the first,
+// whole from the second [design, #5500: short enough that a first-person muzzle flash,
+// some 40 to 60 units out, keeps all of itself].
+const NEAR_FADE_GONE: f32 = 8.0;
+const NEAR_FADE_FULL: f32 = 32.0;
+
 @if(!PREPASS_PIPELINE) fn soft_fade(frag_coord: vec4<f32>, world_pos: vec3<f32>, distance: f32) -> f32 {
     // A first-person shape's depth as it was before it was squeezed, so the fade is
     // measured against where it is (nif_material.rs "First-person depth").
@@ -429,9 +435,12 @@ fn blend_colour_scale(a: f32) -> f32 {
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let lengths = length(scene_n) * length(own_n);
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let along = select(0.0, abs(dot(scene_n, own_n)) / lengths, lengths > 1e-12);
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let gap = depth_ndc_to_view_z(frag_coord.z) - depth_ndc_to_view_z(max(depth, 1e-7));
+    // Near the eye too (#5500): a beam the camera runs through fades out before the near
+    // plane cuts it, gone within NEAR_FADE_GONE and whole from NEAR_FADE_FULL.
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE) let near = smoothstep(NEAR_FADE_GONE, NEAR_FADE_FULL, length(world_pos - view.world_position));
     @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) let fade = mix(saturate(gap / max(distance, 1e-3)), 1.0, smoothstep(0.85, 0.95, along));
-    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) return select(fade, 1.0, distance <= 0.0 || depth <= 0.0);
-    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && !DEPTH_PREPASS) return 1.0;
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && DEPTH_PREPASS) return select(select(fade * near, near, depth <= 0.0), 1.0, distance <= 0.0);
+    @if(!PREPASS_PIPELINE && NVF_SOFT_FADE && !DEPTH_PREPASS) return select(near, 1.0, distance <= 0.0);
     // A shape without a soft distance (NifSurfaceKey::soft, #2868): the fade above is 1.
     @if(!PREPASS_PIPELINE && !NVF_SOFT_FADE) return 1.0;
 }
@@ -1371,7 +1380,14 @@ fn nif_fragment(
         // The lit colour without the hot light, for the environment map's received-light
         // debug switch below.
         @if(!NIF_SURFACE_BLEND) let lit_rgb = out.color.rgb;
-        @if(!PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY && !NVF_PHYSICAL_PBR) out.color = vec4(hot_light(out.color.rgb, hot_e), out.color.a);
+        // emissive_rule.y on a lit shape (nif_spawn.rs `shape_emissive_rule`): an ordinary lit
+        // emitter's light only fills the pixel up to its surface colour [hypothesis, nif.md §6
+        // "Emissive light"]. (y is otherwise read only on the unlit path below.)
+        @if(!PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY && !NVF_PHYSICAL_PBR) if surface.emissive_rule.y > 0.5 {
+            out.color = vec4(min(out.color.rgb + hot_e, max(out.color.rgb, pbr_input.material.base_color.rgb)), out.color.a);
+        } else {
+            out.color = vec4(hot_light(out.color.rgb, hot_e), out.color.a);
+        }
         @if(!PREPASS_PIPELINE && !TONEMAP_IN_SHADER && !BLEND_MULTIPLY && NVF_PHYSICAL_PBR) out.color = vec4(out.color.rgb + hot_e, out.color.a);
         // Environment map (nif_material.rs NifSurface::env, env_how; docs/spec-notes/nif.md
         // §6 "Window glass and environment maps", "Environment maps on other shapes"): the

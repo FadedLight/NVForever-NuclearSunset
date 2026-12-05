@@ -168,6 +168,34 @@ fn run_script(host: &mut TestHost, decls: &str, body: &str) {
         .expect("runs");
 }
 
+/// Keybinder's duplicate-control check (`keybinder\SetControl.gek`) looks a key up in an
+/// AuxVar list that does not exist yet on its first call; it must read "not found", or
+/// every start shows the "same keybind to multiple vanilla controls" box [observed:
+/// Nuclear Sunset, 2026-12-03, the box at the main menu with no duplicate in
+/// Keybinder.ini].
+#[test]
+fn ar_find_in_ar_null_is_not_found() {
+    let mut host = TestHost { ext: ExtStore::default(), vars: HashMap::new(), kinds: HashMap::new(), calling: Some(0x14) };
+    let decls = "float fFirst\nfloat fDup\nfloat fNew";
+    let body = r#"
+if eval (Ar_Find "17" (AuxVarGetAsArr "*kb_mapped") == Ar_BadNumericIndex)
+    let fFirst := 1
+    AuxVarSetStr "*kb_mapped" "17" -1
+endif
+if eval (Ar_Find "17" (AuxVarGetAsArr "*kb_mapped") == Ar_BadNumericIndex)
+else
+    let fDup := 1
+endif
+if eval (Ar_Find "31" (AuxVarGetAsArr "*kb_mapped") == Ar_BadNumericIndex)
+    let fNew := 1
+endif
+"#;
+    run_script(&mut host, decls, body);
+    assert_eq!(host.vars.get(&1), Some(&Value::Num(1.0)), "first key: not found in ar_Null");
+    assert_eq!(host.vars.get(&2), Some(&Value::Num(1.0)), "the same key again: found");
+    assert_eq!(host.vars.get(&3), Some(&Value::Num(1.0)), "another key: not found");
+}
+
 #[test]
 fn auxvar_get_as_array_returns_ar_null_for_missing_var_and_list_when_present() {
     let mut host = TestHost { ext: ExtStore::default(), vars: HashMap::new(), kinds: HashMap::new(), calling: Some(0x14) };

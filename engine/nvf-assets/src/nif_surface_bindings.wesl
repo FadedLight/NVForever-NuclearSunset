@@ -36,9 +36,12 @@ struct NifSurface {
     // REFRACT: seconds for the normal map to scroll once up its texture (fire
     // refraction); 0: it does not move.
     fire_period: f32,
-    // x 1 skips the image-space emissive scale; y holds each channel on the soft path
-    // (0: no hold); z, w unused [hypothesis, nif.md §6 "Unlit shapes that are pictures,
-    // and cut-out signs"]. Same fields in the same order as NifSurfaceUniform.
+    // x 1 skips the image-space emissive scale; y on an unlit shape holds each channel on
+    // the soft path (0: no hold), on a lit shape 1: its emitted light only fills it up to its
+    // surface colour (nif_spawn.rs `shape_emissive_rule`); z an unlit shape's vertex colours
+    // are display values; w the authored-set mark (authored.rs `AUTHORED_MARK`) [hypothesis,
+    // nif.md §6 "Unlit shapes that are pictures, and cut-out signs", "Emissive light"].
+    // Same fields in the same order as NifSurfaceUniform.
     emissive_rule: vec4<f32>,
     // Holes: x the value (alpha units, negative: no holes), y the edge band's width.
     holes: vec4<f32>,

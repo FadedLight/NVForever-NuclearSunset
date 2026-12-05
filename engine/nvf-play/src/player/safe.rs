@@ -134,6 +134,13 @@ pub fn fell_out(feet_z: f32, lowest_z: f32) -> bool {
     feet_z < lowest_z - INTERIOR_FELL_THROUGH
 }
 
+/// Where a character that fell out and has nowhere to stand is held: where it was caught,
+/// never above the depth that catches it. One far below that depth (put there, with its
+/// floor still to be made) is not lifted to it [design].
+pub fn held_at(feet: [f32; 3], lowest_z: f32) -> [f32; 3] {
+    [feet[0], feet[1], feet[2].min(lowest_z - INTERIOR_FELL_THROUGH)]
+}
+
 /// Feet positions around `target` (on its z) at the given horizontal distances, `n` per
 /// ring starting north and turning clockwise, nearest ring first.
 pub fn ring_spots(target: [f32; 3], radii: &[f32], n: usize) -> Vec<[f32; 3]> {
@@ -308,6 +315,17 @@ mod tests {
         assert_eq!(s.feet[0], 1000.0);
         assert!(choose(&spots, [0.0; 3], |_| None).is_none());
         assert!(choose(&[], [0.0; 3], |s| Some(s.feet)).is_none());
+    }
+
+    #[test]
+    fn a_held_character_is_never_lifted() {
+        // Caught falling: where it is (just under the depth).
+        assert_eq!(held_at([1.0, 2.0, 7200.0], 7500.0), [1.0, 2.0, 7200.0]);
+        // Far below (the test room's start under TestDance's one high table): not lifted
+        // to 6656, so the floor built at 2048 comes up under it.
+        assert_eq!(held_at([-1044.0, 2.0, 2048.0], 6912.0), [-1044.0, 2.0, 2048.0]);
+        // Never above the depth that catches it.
+        assert_eq!(held_at([0.0, 0.0, 7400.0], 7500.0)[2], 7500.0 - INTERIOR_FELL_THROUGH);
     }
 
     #[test]

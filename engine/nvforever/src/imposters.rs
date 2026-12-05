@@ -11,11 +11,19 @@
 //!
 //! The camera's position stands for the player's [engineering choice: in play mode the
 //! camera is the player's eye; the free-fly camera has no player].
+//!
+//! The drawn references' scripts run while they are drawn (`fnv_game::Game::imposter_refs`):
+//! Lucky 38 Exterior Remastered places a day and a night tower imposter at one spot and
+//! each hides itself by its own GameMode block at the other time of day; with neither
+//! running, both stood there and z-fought (white, red and dark tubes by view angle). Their
+//! Disable and Enable reach the drawn entities through `RefVisual` sync (nvf-play).
 
 use crate::emittance::EmittanceState;
 use crate::world::{bevy_to_game, ref_affine, spawn_model, Streamer, WorldData, WorldRoot};
 use bevy::prelude::*;
+use fnv_sim::FormId;
 use fnv_world::placed::base_object;
+use nvf_play::script::ScriptState;
 use nvf_assets::model::ModelCtx;
 use std::collections::{BTreeSet, HashMap};
 
@@ -39,7 +47,11 @@ pub fn update(
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     mut models: ModelCtx,
     mut emittance: ResMut<EmittanceState>,
+    mut script: Option<ResMut<ScriptState>>,
 ) {
+    // The scripts' data loads on a thread and may arrive after the first choice, so the
+    // drawn set is handed over in any frame it differs, not only when it changes.
+    hand_to_scripts(&mut script, &state.drawn);
     let (Ok(root), Ok(cam)) = (root.single(), camera.single()) else { return };
     let g = bevy_to_game(cam.translation());
     let regions: Vec<usize> = if streamer.interior.is_some() {
@@ -90,4 +102,17 @@ pub fn update(
         names.join(", ")
     );
     state.chosen = Some(key);
+    hand_to_scripts(&mut script, &state.drawn);
+}
+
+/// Make the scripts' imposter set (`fnv_game::Game::imposter_refs`) the drawn references
+/// when it differs; read first, so `ScriptState` is not marked changed in other frames.
+fn hand_to_scripts(script: &mut Option<ResMut<ScriptState>>, drawn: &HashMap<u32, Entity>) {
+    let Some(have) = script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game.imposter_refs) else { return };
+    if have.len() == drawn.len() && drawn.keys().all(|r| have.contains(&FormId(*r))) {
+        return;
+    }
+    let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { return };
+    rt.game.imposter_refs = drawn.keys().map(|&r| FormId(r)).collect();
+    info!("imposters: {} drawn references' scripts run (fnv_game imposter_refs)", rt.game.imposter_refs.len());
 }

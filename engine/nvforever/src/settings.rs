@@ -222,6 +222,8 @@ pub fn register(app: &mut App) {
     register_display(app);
     register_distances(app);
     register_graphics(app);
+    // The texture size cap, until now `NVF_TEXTURE_CAP` only [design: owner 2026-11-20].
+    crate::memory_budget::register_setting(app, GROUP_GRAPHICS);
     if crate::mobile_performance::enabled() {
         crate::mobile_performance::register(app);
     }
@@ -385,6 +387,7 @@ fn register_picture_rows(app: &mut App) {
         },
     );
     nvf_play::settings::set_choice_labels(app, nvf_play::smooth_terrain::KEY, |_, name| fnv_util::words::tr_str(name).to_string());
+    nvf_play::settings::set_applies_at_start(app, nvf_play::smooth_terrain::KEY);
     add_setting(
         app,
         Setting {
@@ -947,6 +950,9 @@ pub(crate) const BENCHMARK_ABSENT: &[(&str, &str)] = &[
     ("physics-rate", "the play mode's physics, which a benchmark does not run"),
     (FRAME_GENERATION_KEY, "every benchmark draws without generated frames"),
     (FRAMES_KEY, "every benchmark draws without generated frames"),
+    // The fork's two memory rows (memory_budget.rs), listed by the play mode only.
+    ("texture-size-limit", "the machine's own memory budget: a benchmark keeps it automatic"),
+    ("gpu-memory", "the machine's own memory budget: a benchmark keeps it automatic"),
     ("language", "the game's interface, which a benchmark does not draw"),
     ("menu-font", "the game's interface, which a benchmark does not draw"),
     ("sneak-gauges", "the game's interface, which a benchmark does not draw"),
@@ -1017,13 +1023,16 @@ pub(crate) fn benchmark_given(args: &Args, line: &[String]) -> nvf_play::setting
 /// rows but those of [`BENCHMARK_ABSENT`] (the Tonemapping preset's row its plugin registers
 /// in every run), from the INI of the player's home, or `NVFOREVER_HOME`'s, read once at
 /// `PostStartup` and never written (`nvf_play::settings::setup_rows_only`). A switch given on
-/// the command line keeps its state ([`benchmark_given`]).
-pub(crate) fn register_for_benchmark(app: &mut App) {
+/// the command line keeps its state ([`benchmark_given`]). `reads_ini` false (a settings
+/// sweep from a fresh install's values, `benchmark/sweep.rs`): the rows are registered and
+/// no INI is read, so every row stands at its start state.
+pub(crate) fn register_for_benchmark(app: &mut App, reads_ini: bool) {
     let given = benchmark_given(app.world().resource::<Args>(), &crate::command_line());
     app.insert_resource(given);
     register_benchmark_rows(app);
     nvf_play::settings::add_ini_migration(app, "benchmark", benchmark_rows_only);
-    nvf_play::settings::setup_rows_only(app, nvf_play::settings::SettingsFile::for_run(false));
+    let file = if reads_ini { nvf_play::settings::SettingsFile::for_run(false) } else { nvf_play::settings::SettingsFile(None) };
+    nvf_play::settings::setup_rows_only(app, file);
 }
 
 /// The rows a benchmark run with `--benchmark-quality` registers (`benchmark/`;
@@ -1384,7 +1393,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             group: GROUP_GRAPHICS,
             label: "Shadow filtering",
             note: "How the sun's shadow edges are softened: Fast (harder, cheapest), Smooth (as vanilla) or Temporal (grainy unless Anti-aliasing is TAA).",
-            switches: "",
+            switches: "--graphics-only",
             get: |_| false,
             set: |_, _| {},
             slider: None,
@@ -1516,7 +1525,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     // on/off (1/0, true/false, on/off, yes/no) still loads, as Quality and Off.
     add_choice_list(
         app,
-        Setting { key: AO_KEY, group: GROUP_GRAPHICS, label: "Ambient occlusion", note: AO_NOTE, switches: "--graphics, --ambient-occlusion", get: |_| false, set: |_, _| {}, slider: None },
+        Setting { key: AO_KEY, group: GROUP_GRAPHICS, label: "Ambient occlusion", note: AO_NOTE, switches: "--graphics, --ambient-occlusion, --graphics-only", get: |_| false, set: |_, _| {}, slider: None },
         ChoiceList { names: |_| AO_CHOICES.iter().map(|c| (*c).to_string()).collect(), chosen: ao_chosen, pick: take_ao, save: ao_chosen, load: take_ao, ask_keep: false },
     );
     // Volumetric clouds: a list of Off and its levels [design, 2026-11-23: 7
@@ -1526,12 +1535,12 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         Setting { key: CLOUDS_KEY, group: GROUP_GRAPHICS, label: "Volumetric clouds (experimental)", note: CLOUDS_NOTE, switches: "--graphics-only", get: |_| false, set: |_, _| {}, slider: None },
         ChoiceList { names: |_| CLOUD_CHOICES.iter().map(|c| (*c).to_string()).collect(), chosen: clouds_chosen, pick: take_clouds, save: clouds_chosen, load: take_clouds, ask_keep: false },
     );
-    let switches: [Switch; 28] = [
+    let switches: [Switch; 35] = [
         (
             "fine-shadows",
             "Longer sun shadows",
             "On: the sun's shadows reach half as far again as the shadow distance. Costs a little frame rate.",
-            "--shadow-distance, --graphics",
+            "--shadow-distance, --graphics, --graphics-only",
             |w| w.resource::<Graphics>().fine_shadows,
             |w, on| w.resource_mut::<Graphics>().fine_shadows = on,
         ),
@@ -1555,7 +1564,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             "bloom",
             "Bloom",
             "On: light brighter than a sunlit white wall (the sun, lamps, windows) glows into its surroundings, on top of the game's own image space.",
-            "--graphics",
+            "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().bloom,
             |w, on| w.resource_mut::<Graphics>().bloom = on,
         ),
@@ -1589,15 +1598,80 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             "sharpen",
             "Sharpening",
             "On: the final picture is sharpened where it has little contrast (contrast-adaptive sharpening).",
-            "--graphics",
+            "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().sharpen,
             |w, on| w.resource_mut::<Graphics>().sharpen = on,
+        ),
+        (
+            "clarity",
+            "Clarity (old)",
+            "On: the first, finer clarity: what is darker than its surroundings is shaded a little deeper. It can make cloud edges look odd; Clarity (the wider one) is the one the rework look uses.",
+            "--graphics",
+            |w| w.resource::<Graphics>().clarity,
+            |w, on| w.resource_mut::<Graphics>().clarity = on,
+        ),
+        (
+            "local-contrast",
+            "Local contrast",
+            "On: each pixel stands a little further from its surroundings where they are even, so surfaces read with more detail; strong edges keep their look.",
+            "--graphics",
+            |w| w.resource::<Graphics>().local_contrast,
+            |w, on| w.resource_mut::<Graphics>().local_contrast = on,
+        ),
+        (
+            "bump-detail",
+            "Bump detail",
+            "On: flat textures get a light relief, as if lit from the upper left, so they read with a little depth.",
+            "--graphics",
+            |w| w.resource::<Graphics>().bump_detail,
+            |w, on| w.resource_mut::<Graphics>().bump_detail = on,
+        ),
+        (
+            "ambient-light",
+            "Ambient light",
+            "On: a soft light gathered from the surroundings lies over the picture, more where they are bright, with a little more colour in dull tones.",
+            "--graphics",
+            |w| w.resource::<Graphics>().ambient_light,
+            |w, on| w.resource_mut::<Graphics>().ambient_light = on,
+        ),
+        (
+            "clarity-wide",
+            "Clarity",
+            "On: a wide clarity on the mid tones, so shapes and shade read more clearly.",
+            "--graphics",
+            |w| w.resource::<Graphics>().clarity_wide,
+            |w, on| w.resource_mut::<Graphics>().clarity_wide = on,
+        ),
+        (
+            "depth-cues",
+            "Depth cues",
+            "On: what lies below its surroundings is shaded a little, so the edges between near and far shapes read more clearly.",
+            "--graphics",
+            |w| w.resource::<Graphics>().depth_cues,
+            |w, on| w.resource_mut::<Graphics>().depth_cues = on,
+        ),
+        (
+            "rework-look",
+            "Whole rework look",
+            "On: Clarity, Local contrast, Bump detail, Ambient light and Depth cues all on (Clarity (old) off); off: all off. Each can still be set on its own.",
+            "--graphics",
+            |w| {
+                let g = w.resource::<Graphics>();
+                g.local_contrast && g.bump_detail && g.ambient_light && g.clarity_wide && g.depth_cues
+            },
+            // The old, finer Clarity is left out: it made cloud edges look odd [the owner,
+            // 2026-12-03: "Let clarity 2 be the main clarity"].
+            |w, on| {
+                let mut g = w.resource_mut::<Graphics>();
+                (g.local_contrast, g.bump_detail, g.ambient_light, g.clarity_wide, g.depth_cues) = (on, on, on, on, on);
+                g.clarity = false;
+            },
         ),
         (
             "anisotropic",
             "Anisotropic filtering 16x",
             "On: textures seen at a slant stay sharp further (16x instead of 8x). For textures loaded from now on (the cells loaded next).",
-            "--graphics",
+            "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().anisotropic,
             |w, on| {
                 w.resource_mut::<Graphics>().anisotropic = on;
@@ -1656,7 +1730,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             "light-shafts",
             "Sun shafts",
             "On: sunlight streams past what stands in front of the sun, stronger the hazier the weather's fog. Not in the original.",
-            "--graphics",
+            "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().light_shafts,
             |w, on| w.resource_mut::<Graphics>().light_shafts = on,
         ),
@@ -1736,7 +1810,7 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
             "water-reflections",
             "Screen-space reflections",
             "On: water the mirrored reflection does not reach (another height, interiors) reflects what is on the screen instead of only the sky.",
-            "--graphics",
+            "--graphics, --graphics-only",
             |w| w.resource::<Graphics>().water_reflections,
             |w, on| w.resource_mut::<Graphics>().water_reflections = on,
         ),
@@ -1771,6 +1845,11 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
     for (key, label, note, switches, get, set) in switches {
         add_setting(app, Setting { key, group: GROUP_GRAPHICS, label, note, switches, get, set, slider: None });
     }
+    // Read once at the start, before the first material or shader hook (main.rs
+    // `authored_after_ini` and its siblings): a change takes effect at the next start.
+    for key in [crate::graphics::AUTHORED_MATERIALS_KEY, crate::graphics::AUTHORED_REFLECTIONS_KEY, "physical-pbr", "subsurface-scattering"] {
+        nvf_play::settings::set_applies_at_start(app, key);
+    }
     // Read once at the start like Authored materials; the row keeps the next start's choice
     // (gpu_occlusion.rs).
     crate::gpu_occlusion::add_row(app, GROUP_GRAPHICS);
@@ -1799,6 +1878,71 @@ fn register_graphics_rows(app: &mut App, frame_generation: bool) {
         shafts_status(w.get_resource::<AirWanted>().is_some_and(|a| a.0), aid, w.get_resource::<AirStrengthSetting>().copied().unwrap_or_default().0)
     });
     add_setting(app, Setting::slider(VOLUMETRIC_LIGHT_STRENGTH_KEY, GROUP_GRAPHICS, "Volumetric light strength", VOLUMETRIC_LIGHT_STRENGTH_NOTE, air_strength_slider()));
+    // The post passes' strengths (Nuclear Sunset fork; post.rs `PostStrength`), each greyed
+    // while its switch is off (`settings_layout::NEEDS`).
+    for (i, (key, label, note)) in POST_STRENGTH_ROWS.into_iter().enumerate() {
+        add_setting(app, Setting::slider(key, GROUP_GRAPHICS, label, note, post_strength_slider(i)));
+    }
+}
+
+/// The post passes' strength rows, in `PostStrength`'s field order ([`strength_field`]):
+/// key, label and note.
+pub(crate) const POST_STRENGTH_ROWS: [(&str, &str, &str); 8] = [
+    ("bloom-strength", "Bloom strength", "How strongly bright light glows with Bloom on: 100% as tuned, 0% none, up to 200%."),
+    ("sharpen-strength", "Sharpening strength", "How strongly Sharpening sharpens: 100% as tuned, 0% none, up to 200%."),
+    ("clarity-strength", "Clarity (old) strength", "How strongly Clarity (old) deepens the shade: 100% as tuned, 0% none, up to 200%."),
+    ("local-contrast-strength", "Local contrast strength", "How strongly Local contrast lifts surface detail: 100% as tuned, 0% none, up to 200%."),
+    ("bump-detail-strength", "Bump detail strength", "How strongly Bump detail adds relief: 100% as tuned, 0% none, up to 200%."),
+    ("ambient-light-strength", "Ambient light strength", "How strongly Ambient light glows: 100% as tuned, 0% none, up to 200%."),
+    ("clarity-wide-strength", "Clarity strength", "How strongly Clarity deepens the mid tones: 100% as tuned, 0% none, up to 200%."),
+    ("depth-cues-strength", "Depth cues strength", "How strongly Depth cues shade: 100% as tuned, 0% none, up to 200%."),
+];
+
+/// Strength row `i`'s slider: the part strength / 2 (0..=1) in steps of 0.025 (5 %), shown as
+/// 0 to 200 %, read from and written to `PostStrength` (made when it is not there yet: the
+/// INI is read before every plugin's resource may exist). A slider's parts are plain `fn`s,
+/// so each row has its own pair.
+fn post_strength_slider(i: usize) -> Slider {
+    macro_rules! parts {
+        ($($n:literal),*) => {
+            match i {
+                $($n => (
+                    (|w: &World| strength_field(&w.get_resource::<crate::post::PostStrength>().copied().unwrap_or_default(), $n) / crate::post::STRENGTH_MAX) as fn(&World) -> f32,
+                    (|w: &mut World, v: f32| set_strength(w, $n, v * crate::post::STRENGTH_MAX)) as fn(&mut World, f32),
+                ),)*
+                _ => unreachable!("PostStrength has eight strengths"),
+            }
+        };
+    }
+    let (get, set) = parts!(0, 1, 2, 3, 4, 5, 6, 7);
+    Slider { get, set, min: 0.0, step: 0.025, shown: Some(|v| format!("{:.0}%", v * crate::post::STRENGTH_MAX * 100.0)) }
+}
+
+/// `PostStrength`'s field by its index (bloom, sharpen, clarity, local contrast, bump detail).
+fn strength_field(s: &crate::post::PostStrength, i: usize) -> f32 {
+    [s.bloom, s.sharpen, s.clarity, s.local_contrast, s.bump_detail, s.ambient_light, s.clarity_wide, s.depth_cues][i]
+}
+
+/// Set `PostStrength`'s field `i` to `v` (to the thousandth, as the INI keeps it).
+fn set_strength(w: &mut World, i: usize, v: f32) {
+    let mut s = w.get_resource::<crate::post::PostStrength>().copied().unwrap_or_default();
+    let v = to_thousandth(v.clamp(0.0, crate::post::STRENGTH_MAX));
+    match i {
+        0 => s.bloom = v,
+        1 => s.sharpen = v,
+        2 => s.clarity = v,
+        3 => s.local_contrast = v,
+        4 => s.bump_detail = v,
+        5 => s.ambient_light = v,
+        6 => s.clarity_wide = v,
+        _ => s.depth_cues = v,
+    }
+    match w.get_resource_mut::<crate::post::PostStrength>() {
+        Some(mut r) => {
+            r.set_if_neq(s);
+        }
+        None => w.insert_resource(s),
+    }
 }
 
 /// Why the Sun shafts row cannot apply: the light in the air is wanted (so drawn on this device)
@@ -2021,7 +2165,7 @@ fn register_pipeline_waits(app: &mut App) {
     // others.
     for key in [
         "anti-aliasing", "shadow-filter", "upscaler", "upscaler-quality", "ambient-occlusion",
-        "fine-shadows", "bloom", "glow", "eye-adaptation", "neon-glow", "sharpen",
+        "fine-shadows", "bloom", "glow", "eye-adaptation", "neon-glow", "sharpen", "clarity", "local-contrast", "bump-detail", "ambient-light", "clarity-wide", "depth-cues", "rework-look",
         "light-shafts", "water-reflections", "water-effects", "water-mirror", "sun-shadows", "grade",
         "terrain-height-blend", "terrain-anti-tiling", "terrain-parallax", "cloud-shadows", "terrain-shadows", "heat-haze", CLOUDS_KEY, VOLUMETRIC_LIGHT_KEY, MESH_BLEND_KEY, "distant-lights",
         // ALC shadows' first point and spot light shadow views specialize their passes.
@@ -2139,7 +2283,7 @@ fn with_choice(state: RowsState, choice: UpscalerChoice) -> RowsState {
 }
 
 /// The Upscaler row's choice of this name (any case).
-fn upscaler_named(name: &str) -> Option<Upscaler> {
+pub(crate) fn upscaler_named(name: &str) -> Option<Upscaler> {
     UPSCALERS.iter().find(|(n, _)| n.eq_ignore_ascii_case(name.trim())).map(|(_, u)| *u)
 }
 
@@ -3625,28 +3769,35 @@ dlss-model=Preset K
             (MODEL_KEY, &["--dlss-model"]),
             ("fsr-library", &[]),
             ("anti-aliasing", &["--msaa", "--graphics-only"]),
-            ("shadow-filter", &[]),
+            ("shadow-filter", &["--graphics-only"]),
             ("shadow-resolution", &[]),
             ("light-shadows", &["--light-shadows"]),
             (FRAME_GENERATION_KEY, &["--frame-generation"]),
             (FRAMES_KEY, &[]),
             ("latency-reduction", &["--latency-reduction"]),
-            ("ambient-occlusion", &["--graphics", "--ambient-occlusion"]),
-            ("fine-shadows", &["--shadow-distance", "--graphics"]),
+            ("ambient-occlusion", &["--graphics", "--ambient-occlusion", "--graphics-only"]),
+            ("fine-shadows", &["--shadow-distance", "--graphics", "--graphics-only"]),
             ("cloud-shadows", &["--graphics", "--graphics-only"]),
             ("terrain-shadows", &["--graphics", "--graphics-only"]),
-            ("bloom", &["--graphics"]),
+            ("bloom", &["--graphics", "--graphics-only"]),
             ("glow", &["--graphics-only"]),
             ("eye-adaptation", &["--graphics-only"]),
             ("neon-glow", &["--graphics-only"]),
-            ("sharpen", &["--graphics"]),
-            ("anisotropic", &["--graphics"]),
+            ("sharpen", &["--graphics", "--graphics-only"]),
+            ("clarity", &["--graphics"]),
+            ("local-contrast", &["--graphics"]),
+            ("bump-detail", &["--graphics"]),
+            ("ambient-light", &["--graphics"]),
+            ("clarity-wide", &["--graphics"]),
+            ("depth-cues", &["--graphics"]),
+            ("rework-look", &["--graphics"]),
+            ("anisotropic", &["--graphics", "--graphics-only"]),
             (crate::graphics::AUTHORED_MATERIALS_KEY, &["--graphics-only"]),
             (crate::graphics::AUTHORED_REFLECTIONS_KEY, &["--graphics-only"]),
             ("terrain-height-blend", &["--graphics", "--graphics-only"]),
             ("terrain-anti-tiling", &["--graphics", "--graphics-only"]),
             ("terrain-parallax", &["--graphics-only"]),
-            ("light-shafts", &["--graphics"]),
+            ("light-shafts", &["--graphics", "--graphics-only"]),
             ("heat-haze", &["--graphics-only"]),
             ("desert-haze", &["--graphics", "--graphics-only"]),
             ("volumetric-clouds", &["--graphics-only"]),
@@ -3658,7 +3809,7 @@ dlss-model=Preset K
             ("distant-lights", &["--graphics", "--graphics-only"]),
             (VOLUMETRIC_LIGHT_KEY, &["--graphics-only"]),
             (VOLUMETRIC_LIGHT_STRENGTH_KEY, &[]),
-            ("water-reflections", &["--graphics"]),
+            ("water-reflections", &["--graphics", "--graphics-only"]),
             ("water-effects", &["--graphics", "--graphics-only"]),
             ("water-mirror", &["--graphics-only"]),
             (MESH_BLEND_KEY, &["--graphics-only"]),
@@ -3673,6 +3824,30 @@ dlss-model=Preset K
         assert!(settings.list().iter().all(|s| !s.note.contains("--")), "no Graphics row's note names a switch");
         assert_eq!(nvf_play::settings::note_switches(FPS_COUNTER_SWITCHES), ["--fps"]);
         assert!(nvf_play::settings::note_switches(FPS_SPLIT_SWITCHES).is_empty());
+    }
+
+    /// #5650: every row a `--graphics-only` name sets names `--graphics-only` in its switches,
+    /// so a test run keeps what the command line asked for over the home's INI
+    /// (`GivenSwitches::keeping`). A name sets the row of the same key, or the row whose key
+    /// it extends (`shadow-filter-temporal`, `full-detail-7x7`, `volumetric-clouds-high`);
+    /// FXAA, SMAA and TAA are anti-aliasing's choices.
+    #[test]
+    fn every_row_graphics_only_sets_keeps_it_over_the_ini() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let app = rows_app();
+        let settings = app.world().resource::<Settings>();
+        let keys: Vec<&str> = settings.list().iter().map(|s| s.key).collect();
+        for name in crate::graphics::KEYS {
+            let row = if matches!(name, "fxaa" | "smaa" | "taa") {
+                "anti-aliasing"
+            } else if keys.contains(&name) {
+                name
+            } else {
+                keys.iter().copied().filter(|k| name.starts_with(&format!("{k}-"))).max_by_key(|k| k.len()).unwrap_or_else(|| panic!("{name}: no row"))
+            };
+            let s = settings.list()[settings.index(row).unwrap()];
+            assert!(nvf_play::settings::note_switches(s.switches).contains(&"--graphics-only"), "{name} sets {row}, whose switches ({:?}) do not name --graphics-only", s.switches);
+        }
     }
 
     /// #3032 stage 3: the Volumetric light switch is off in a vanilla start and switches
@@ -4353,6 +4528,99 @@ mod benchmark_tests {
         let values = app.world().resource::<Settings>().values(app.world());
         assert_eq!(values.len(), registered.len());
         assert_eq!(benchmark_texts(app.world()).len(), registered.len());
+    }
+
+    /// Every row the settings sweep takes (the Graphics tab, Display's swept headings) ends in
+    /// the plan exactly once, swept or left out with one reason (benchmark/sweep.rs). A new
+    /// Graphics row is swept by default, so this test does not fail for one; what it guards:
+    /// a new Display heading without a decision in `DISPLAY_HEADINGS`, a stale entry there, a
+    /// layout row that no benchmark registers (other than the plugin's), a row both swept and
+    /// left out.
+    #[test]
+    fn every_sweep_row_ends_in_the_plan_once_and_every_display_heading_is_decided() {
+        use crate::benchmark::sweep;
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let app = explorer_app();
+        let rows = sweep::describe(app.world());
+        assert_eq!(rows.len(), keys(&app).len());
+        let sections = nvf_play::settings_layout::SECTIONS;
+        let display: Vec<&str> = sections.iter().filter(|s| s.placement.tab == "Display").filter_map(|s| s.placement.heading).collect();
+        for (heading, why) in sweep::DISPLAY_HEADINGS {
+            assert!(display.contains(heading), "{heading}: in the sweep's table, but no Display heading");
+            assert!(why.is_none_or(|why| !why.is_empty()), "{heading}: left out without a reason");
+        }
+        for mode in [sweep::Mode::Short, sweep::Mode::Long] {
+            let plan = sweep::plan(sections, &rows, mode);
+            for heading in &display {
+                let decided = sweep::DISPLAY_HEADINGS.iter().find(|entry| entry.0 == *heading);
+                assert!(decided.is_some(), "Display > {heading}: a heading the sweep has no rule for (sweep.rs DISPLAY_HEADINGS)");
+            }
+            assert!(plan.headings.iter().all(|(_, why)| why != sweep::UNDECIDED_HEADING));
+            let swept_display = |heading: Option<&str>| sweep::DISPLAY_HEADINGS.iter().any(|entry| Some(entry.0) == heading && entry.1.is_none());
+            let in_scope = sections.iter().filter(|s| s.placement.tab == "Graphics" || (s.placement.tab == "Display" && swept_display(s.placement.heading)));
+            for key in in_scope.flat_map(|s| s.keys.iter().copied()) {
+                let own = plan.variants.iter().any(|v| !v.reference_only && v.row().key == key);
+                let reasons: Vec<&str> = plan.skipped.iter().filter(|s| s.key == key && s.choice.is_none()).map(|s| s.reason.as_str()).collect();
+                assert_eq!(own, reasons.is_empty(), "{key} ({mode:?}): swept {own}, left out for {reasons:?}: one or the other");
+                assert!(reasons.len() <= 1 && reasons.iter().all(|why| !why.is_empty()), "{key}: {reasons:?}");
+                if reasons.first() == Some(&sweep::NOT_REGISTERED) {
+                    assert!(BY_PLUGIN.contains(&key), "{key}: on the sweep's tabs, but no benchmark registers it");
+                }
+            }
+        }
+        // A switch every look has, and the Quality row with its reason.
+        let short = sweep::plan(sections, &rows, sweep::Mode::Short);
+        assert!(short.variants.iter().any(|v| v.row().key == "bloom"));
+        assert!(short.skipped.iter().any(|s| s.key == "quality" && s.reason == "it sets other rows"));
+        assert!(short.skipped.iter().any(|s| s.key == "authored-materials" && s.reason == sweep::RESTART));
+        let long = sweep::plan(sections, &rows, sweep::Mode::Long);
+        assert!(long.variants.iter().any(|v| v.row().key == "authored-materials" && v.fresh_process));
+    }
+
+    /// The sweep's own tables name rows that exist where the sweep looks: each key of
+    /// `SWEEP_ABSENT` and `SWEEP_FRESH` is a row of a swept tab or heading, registered in a
+    /// benchmark or left out of one by `BENCHMARK_ABSENT`, so a renamed row cannot slip out of
+    /// them unnoticed.
+    #[test]
+    fn the_sweeps_own_tables_name_rows_it_takes() {
+        use crate::benchmark::sweep;
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let app = explorer_app();
+        let registered = keys(&app);
+        let swept_display = |heading: Option<&str>| sweep::DISPLAY_HEADINGS.iter().any(|entry| Some(entry.0) == heading && entry.1.is_none());
+        let in_scope: Vec<&str> = nvf_play::settings_layout::SECTIONS
+            .iter()
+            .filter(|s| s.placement.tab == "Graphics" || (s.placement.tab == "Display" && swept_display(s.placement.heading)))
+            .flat_map(|s| s.keys.iter().copied())
+            .collect();
+        for (key, why) in sweep::SWEEP_ABSENT.iter().chain(sweep::SWEEP_FRESH) {
+            assert!(!why.is_empty(), "{key}: no reason");
+            assert!(in_scope.contains(key), "{key}: in the sweep's tables, but on no tab or heading it sweeps");
+            let absent = BENCHMARK_ABSENT.iter().any(|(k, _)| k == key);
+            assert!(registered.contains(key) || absent, "{key}: in the sweep's tables, but no benchmark registers it");
+        }
+    }
+
+    /// A row whose note says it takes effect at the next start (or after a restart) is marked
+    /// so in the registry (`set_applies_at_start`), and a marked row's note says so: for the
+    /// rows a benchmark registers. The HUD and menu scale rows are checked by nvf-play's
+    /// interface tests; the reports' Send row is marked but checked by none (its registry
+    /// needs the reports plugin).
+    #[test]
+    fn rows_that_apply_at_the_next_start_are_marked_and_say_so() {
+        let _offer_probe = crate::dlss_download::TestOfferProbe::new(Some(false));
+        let app = explorer_app();
+        let settings = app.world().resource::<Settings>();
+        let mut marked = Vec::new();
+        for s in settings.list() {
+            let says = nvf_play::settings::note_says_next_start(s.note);
+            assert_eq!(settings.applies_at_start(s.key), says, "{}: marked or not as its note says: {:?}", s.key, s.note);
+            if says {
+                marked.push(s.key);
+            }
+        }
+        marked.sort_unstable();
+        assert_eq!(marked, ["authored-materials", "authored-reflections", "occlusion-culling", "physical-pbr", "smooth-terrain", "subsurface-scattering"]);
     }
 
     /// Only the rows a benchmark reads, and the Upscaler row's older key, reach the rows from

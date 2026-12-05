@@ -139,14 +139,35 @@ impl Upd {
     }
 }
 
+/// Where Remove mod puts a mod folder, as the player knows it.
+const BIN: &str = if cfg!(windows) { "the Recycle Bin" } else { "the Trash" };
+
+/// The Mods page's work-in-progress notice (#5644).
+const MODS_NOTICE: &str = "The mod manager in this build is an early version, and things will break. It's being overhauled right now, so most of what you see here is going to be replaced.\n\nBecause of that, please don't report bugs with this version of it: the overhaul should fix them. Back up any mods you can't easily get again before you use it.";
+/// `[Launcher]` key: the launcher version whose Mods notice was acknowledged.
+const MODS_NOTICE_KEY: &str = "ModsNoticeSeen";
+
+/// Whether the Mods notice shows: not yet acknowledged in this launcher `version`.
+fn mods_notice_due(ini: &str, version: &str) -> bool {
+    ini_get(ini, LAUNCHER, MODS_NOTICE_KEY).as_deref() != Some(version)
+}
+
 /// The launcher's version: its build's, or `NVF_LAUNCHER_VERSION` (a test aid: a launcher
 /// that takes itself for an older version offers the newest release as an update, so the
 /// updater can be tried against a real release; docs/design/launcher.md).
 fn version() -> &'static str {
     static V: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     V.get_or_init(|| {
-        std::env::var("NVF_LAUNCHER_VERSION").ok().filter(|v| update::test_aids() && update::safe_component(v)).unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string())
+        std::env::var("NVF_LAUNCHER_VERSION").ok().filter(|v| update::test_aids() && update::safe_component(v)).unwrap_or_else(|| crate::fork::BUILD.to_string())
     })
+}
+
+/// The test aid `NVF_LAUNCHER_UPDATE=now` (debug builds and tests only, like the other updater
+/// aids): the update dialog's Update now is pressed for the tester, so a whole update (download,
+/// swap, the new launcher started, this one closed) runs without a hand on the window (#5453).
+/// The launcher the update starts (`--updated`) inherits the variable but does not update again.
+fn auto_update(aid: Option<&str>, test_aids: bool, mut args: impl Iterator<Item = String>) -> bool {
+    test_aids && aid == Some("now") && !args.any(|a| a == "--updated" || a == "--rolled-back")
 }
 
 /// The message line while the game starts, cleared when it ends without an error.
@@ -182,12 +203,19 @@ pub struct App {
     edits: BTreeMap<String, String>,
     // Game folder.
     game_edit: String,
+    /// The Game folder page's Mod Organizer 2 instance box and profile (`[Launcher]` `Mo2Instance`, `Mo2Profile`).
+    mo2_edit: String,
+    mo2_profile: String,
     /// The start card's Custom… window, open while `Some`: the quest and film as typed there,
     /// put into the NVForever.ini card's start by its OK (#4288, #4313).
     start_custom: Option<crate::start::Fields>,
     // Mods.
     mods: Option<plugins::PluginList>,
     mods_dirty: bool,
+    /// The Mods page's Mod Organizer 2 view: the search text and whether it lists plugins (else mods).
+    mo2_filter: String,
+    mo2_plugins: bool,
+    /// The row being dragged on the Mods page.
     /// The row being dragged in the load order.
     mods_drag: Option<usize>,
     /// How many load-order backups to keep. The cap, not how many exist now.
@@ -237,7 +265,7 @@ pub struct App {
     /// A mod waiting for a new folder name.
     mod_rename: Option<usize>,
     mod_rename_text: String,
-    /// A mod waiting to be moved into the launcher's recycle folder.
+    /// A mod waiting to be moved to the system's bin ([`BIN`]).
     mod_recycle: Option<usize>,
     /// The load order shows this mod's plugins only.
     plugin_only_folder: Option<String>,
@@ -305,6 +333,9 @@ pub struct App {
     /// DLSS: what this PC has (read at start and after a download), and the licence open.
     dlss: crate::dlss::Status,
     dlss_licence: bool,
+    /// The Mods page's work-in-progress notice: `None` shows it on the page until this launcher
+    /// version's OK is in the INI; `Some` overrides that (OK clicked, or a test aid) (#5644).
+    mods_notice: Option<bool>,
     default_network: bool,
     #[cfg(windows)]
     ffx_licence: bool,
@@ -327,6 +358,9 @@ pub struct App {
     upd_rx: Option<Receiver<Msg>>,
     upd_cancel: Arc<AtomicBool>,
     upd_open: bool,
+    /// The test aid `NVF_LAUNCHER_UPDATE=now`: press Update now as soon as the dialog offers
+    /// it ([`auto_update`]).
+    upd_auto: bool,
     // Starting the game.
     newest: Option<NewestSave>,
     exe: Option<PathBuf>,
@@ -337,6 +371,12 @@ pub struct App {
     /// The look picked on the page: "My settings", else the fixed preset.
     bench_mine: bool,
     bench_preset: crate::bench::Preset,
+    /// The fixed look's quality preset picked on the page (`None`: not picked, the page's
+    /// default, `bench::chosen_tier`).
+    bench_quality: Option<crate::bench::Tier>,
+    /// The quality presets whose file the game folder has, read when the page is drawn first,
+    /// when it opens and when the INI is read again (its game folder may have changed).
+    bench_tiers: Option<Vec<crate::bench::Tier>>,
     /// The newest press's results, read when the page opens and after a press (`None`: not
     /// read yet).
     bench_results: Option<Vec<(crate::bench::Found, String)>>,
@@ -528,9 +568,13 @@ impl App {
             stored: BTreeMap::new(),
             edits: BTreeMap::new(),
             game_edit: String::new(),
+            mo2_edit: String::new(),
+            mo2_profile: String::new(),
             start_custom: None,
             mods: None,
             mods_dirty: false,
+            mo2_filter: String::new(),
+            mo2_plugins: false,
             mods_drag: None,
             backup_max,
             backup_cut: None,
@@ -595,6 +639,7 @@ impl App {
             reports_confirm: false,
             dlss: crate::dlss::Status::read(None),
             dlss_licence: false,
+            mods_notice: None,
             default_network: !std::env::args_os().any(|arg| arg == "--no-default-network"),
             #[cfg(windows)]
             ffx_licence: false,
@@ -614,12 +659,15 @@ impl App {
             upd_rx: None,
             upd_cancel: Arc::new(AtomicBool::new(false)),
             upd_open: false,
+            upd_auto: auto_update(std::env::var("NVF_LAUNCHER_UPDATE").ok().as_deref(), update::test_aids(), std::env::args().skip(1)),
             newest: None,
             exe: None,
             child: None,
             bench: None,
             bench_mine: false,
             bench_preset: crate::bench::Preset::Vanilla,
+            bench_quality: None,
+            bench_tiers: None,
             bench_results: None,
             bench_said: None,
             bench_upload: false,
@@ -629,6 +677,8 @@ impl App {
         app.page = match std::env::var("NVF_LAUNCHER_PAGE").as_deref() {
             Ok("settings") => Page::Settings,
             Ok("mods") => Page::Mods,
+            // The Mods page's work-in-progress notice, open over the page.
+            Ok("mods-notice") => Page::Mods,
             Ok("game") => Page::Game,
             Ok("coop") => Page::Coop,
             Ok("benchmark") => Page::Benchmark,
@@ -716,10 +766,18 @@ impl App {
                 }
             });
         }
+        // The temporary folders of installs a launcher stopped before they ended (#5395).
+        std::thread::spawn(|| crate::fomod::sweep_stale_temps(&std::env::temp_dir(), crate::fomod::process_alive));
         // Test aid: NVF_LAUNCHER_PAGE=mods opens the mod page for a layout shot.
         if std::env::var("NVF_LAUNCHER_PAGE").ok().as_deref() == Some("mods") {
             app.page = Page::Mods;
             app.enter_mods();
+        }
+        // NVF_LAUNCHER_PAGE=mods is a shot of the page itself; `mods-notice` shows the notice.
+        match std::env::var("NVF_LAUNCHER_PAGE").as_deref() {
+            Ok("mods") => app.mods_notice = Some(false),
+            Ok("mods-notice") => app.mods_notice = Some(true),
+            _ => {}
         }
         app
     }
@@ -744,6 +802,8 @@ impl App {
         self.tab = on.and_then(|on| self.tabs.iter().position(|t| *t == on)).unwrap_or(0);
         self.game_edit = Config::from_ini(&self.ini_text).game_dir.map(|p| p.display().to_string()).unwrap_or_default();
         self.ini = IniForm::read(&self.ini_text);
+        self.mo2_edit = ini_get(&self.ini_text, LAUNCHER, "Mo2Instance").unwrap_or_default();
+        self.mo2_profile = ini_get(&self.ini_text, LAUNCHER, "Mo2Profile").unwrap_or_default();
         // None set: the box starts on Steam's usual folder when the game is there; it is
         // stored only by Save (#2938).
         if self.game_edit.is_empty() {
@@ -754,6 +814,8 @@ impl App {
         }
         let configured = ini_get(&self.ini_text, LAUNCHER, "Exe").filter(|s| !s.is_empty()).map(PathBuf::from);
         self.exe = launch::find_game(configured.as_deref());
+        // The game folder may have changed: the Benchmark page looks for its quality presets again.
+        self.bench_tiers = None;
         // The DLSS folder is beside the game this INI starts (crate::dlss::folder_for).
         self.dlss = crate::dlss::Status::read(self.exe.as_deref());
     }
@@ -766,9 +828,77 @@ impl App {
         launch::game_from_ini(&self.ini_text)
     }
 
-    /// Whether the game would find its folder when started now ([`launch::folder_known`]).
+    /// Whether the game would find its folder when started now ([`launch::folder_known`]),
+    /// or plays through a saved Mod Organizer 2 instance that checks out.
     fn folder_known(&self) -> bool {
-        launch::folder_known(self.game().is_some(), fnv_install::mo2::usvfs_loaded(), std::env::var_os("NVFOREVER_DATA").as_deref())
+        self.saved_mo2().is_some() || launch::folder_known(self.game().is_some(), fnv_install::mo2::usvfs_loaded(), std::env::var_os("NVFOREVER_DATA").as_deref())
+    }
+
+    /// The saved Mod Organizer 2 instance and its check, when one is saved and checks out.
+    fn saved_mo2(&self) -> Option<(PathBuf, launch::Mo2Check)> {
+        let dir = ini_get(&self.ini_text, LAUNCHER, "Mo2Instance").filter(|s| !s.trim().is_empty())?;
+        let profile = ini_get(&self.ini_text, LAUNCHER, "Mo2Profile").unwrap_or_default();
+        let dir = PathBuf::from(dir.trim());
+        launch::check_mo2(&dir, &profile).ok().map(|c| (dir, c))
+    }
+
+    /// The Game folder page's Mod Organizer 2 card: pick the instance folder (browse, or find
+    /// the one this PC uses), choose a profile from its list, see in plain words what NVForever
+    /// will use, and save or clear it. Saved, Play starts the game through that profile.
+    fn mo2_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("Play a Mod Organizer 2 modlist (Nuclear Sunset, Tale of Two Wastelands, …) without starting MO2. Pick the folder that holds ModOrganizer.exe, or the instance's folder. NVForever only reads it.").small().color(WEAK));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.mo2_edit).hint_text("Mod Organizer 2 folder").desired_width(ui.available_width() - 260.0));
+                if cfg!(windows) && ui.button("Browse…").clicked() {
+                    if let Some(d) = pick_folder("Your Mod Organizer 2 folder (the one holding ModOrganizer.exe)") {
+                        self.mo2_edit = d.display().to_string();
+                    }
+                }
+                if ui.button("Find it").on_hover_text("Use the instance Mod Organizer 2 itself would open on this PC.").clicked() {
+                    match fnv_install::mo2::instance_dir() {
+                        Some(d) => self.mo2_edit = d.display().to_string(),
+                        None => self.message = Some(("No Mod Organizer 2 instance found on this PC: use Browse… to pick its folder.".into(), true)),
+                    }
+                }
+            });
+            let dir = self.mo2_edit.trim().to_string();
+            if dir.is_empty() {
+                ui.label(RichText::new("Not set: Play uses the game folder above.").small().color(WEAK));
+                return;
+            }
+            match launch::check_mo2(std::path::Path::new(&dir), &self.mo2_profile) {
+                Ok(c) => {
+                    ui.horizontal(|ui| {
+                        ui.label("Profile");
+                        egui::ComboBox::from_id_salt("mo2-profile").selected_text(c.profile.clone()).show_ui(ui, |ui| {
+                            for p in &c.profiles {
+                                if ui.selectable_label(*p == c.profile, p).clicked() {
+                                    self.mo2_profile = p.clone();
+                                }
+                            }
+                        });
+                    });
+                    ui.label(RichText::new(format!("{} plugins enabled; the game itself from {}.", c.plugins, c.game.display())).color(GOOD));
+                    ui.horizontal(|ui| {
+                        if ui.button(RichText::new("Save").strong()).clicked() {
+                            let (dir, profile) = (dir.clone(), c.profile.clone());
+                            let r = self.write_ini(|t| ini_set(&ini_set(&t, LAUNCHER, "Mo2Instance", &dir), LAUNCHER, "Mo2Profile", &profile));
+                            self.after_write(r, Some("Saved: Play starts the game through this Mod Organizer 2 profile."));
+                        }
+                        if ui.button("Clear").on_hover_text("Play the game folder above again, without Mod Organizer 2.").clicked() {
+                            let r = self.write_ini(|t| ini_set(&ini_set(&t, LAUNCHER, "Mo2Instance", ""), LAUNCHER, "Mo2Profile", ""));
+                            self.after_write(r, Some("Mod Organizer 2 cleared."));
+                        }
+                    });
+                }
+                Err(e) => {
+                    ui.label(RichText::new(e).color(BAD));
+                }
+            }
+        });
     }
 
     /// Read the latest file first, keeping every other line.
@@ -966,8 +1096,11 @@ impl App {
             return;
         }
         let Some(exe) = self.ready_to_start(false) else { return };
-        let layers = self.home.as_ref().map(|h| plugins::mod_content_layers(&h.mods())).unwrap_or_default();
-        match launch::spawn(&exe, &start, &layers) {
+        // Nuclear Sunset fork: a saved Mod Organizer 2 profile plays through MO2's own mods;
+        // the launcher's mods folder is for play without it.
+        let extra = self.saved_mo2().map(|(dir, c)| launch::mo2_args(&dir, &c)).unwrap_or_default();
+        let layers = if extra.is_empty() { self.home.as_ref().map(|h| plugins::mod_content_layers(&h.mods())).unwrap_or_default() } else { Vec::new() };
+        match launch::spawn_with(&exe, &start, &extra, &layers) {
             Ok(c) => {
                 self.child = Some(c);
                 self.message = Some((STARTING.into(), false));
@@ -1008,12 +1141,28 @@ impl App {
 
     // ---- The Benchmark page (#5085, src/bench.rs) ----
 
-    fn bench_look(&self) -> crate::bench::Look {
+    fn bench_look(&mut self) -> crate::bench::Look {
         if self.bench_mine {
             crate::bench::Look::Mine
         } else {
-            crate::bench::Look::Fixed(self.bench_preset)
+            crate::bench::Look::Fixed(self.bench_preset, self.bench_tier())
         }
+    }
+
+    /// The preset files' tiers, read again when the list was cleared (`reload_ini`, which a
+    /// save of the Settings page's edits just before a run also calls).
+    fn bench_tiers(&mut self) -> Vec<crate::bench::Tier> {
+        if self.bench_tiers.is_none() {
+            self.bench_tiers = Some(self.game().map(|g| crate::bench::tiers_in(&crate::bench::quality_folder(&g.root))).unwrap_or_default());
+        }
+        self.bench_tiers.clone().unwrap_or_default()
+    }
+
+    /// The fixed look's quality preset: the one picked, else the page's default; none when the
+    /// game folder has no preset file.
+    fn bench_tier(&mut self) -> Option<crate::bench::Tier> {
+        let found = self.bench_tiers();
+        crate::bench::chosen_tier(self.bench_quality, &found)
     }
 
     /// Run: the New Vegas scenes, then the TTW scenes when TTW is on in the load order, with
@@ -1154,7 +1303,24 @@ impl App {
                         }
                     });
                 });
+                let tiers = self.bench_tiers();
+                if !tiers.is_empty() {
+                    let at = self.bench_tier();
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(!self.bench_mine, |ui| {
+                            ui.label("Quality");
+                            for t in tiers {
+                                if ui.selectable_label(at == Some(t), t.label()).clicked() {
+                                    self.bench_quality = Some(t);
+                                }
+                            }
+                        });
+                    });
+                }
                 ui.label(RichText::new(BENCH_FIXED).small().color(WEAK));
+                if !self.bench_mine {
+                    ui.label(RichText::new(if self.bench_tier().is_some() { BENCH_QUALITY } else { BENCH_NO_QUALITY }).small().color(WEAK));
+                }
                 ui.radio_value(&mut self.bench_mine, true, "My settings");
                 ui.label(RichText::new(BENCH_MINE).small().color(WEAK));
             });
@@ -1298,6 +1464,7 @@ impl eframe::App for App {
         self.update_window(ctx, running);
         self.reports_window(ctx, running);
         self.dlss_licence_window(ctx);
+        self.mods_notice_window(ctx);
         #[cfg(windows)]
         self.ffx_licence_window(ctx);
         self.installer_window(ctx);
@@ -1487,6 +1654,7 @@ impl App {
                     if page == Page::Benchmark {
                         // Read the results again: a run from the command line adds one too.
                         self.bench_results = None;
+                        self.bench_tiers = None;
                     }
                 }
             }
@@ -1541,6 +1709,14 @@ impl App {
                                 self.start(ctx, Start::Explorer);
                                 ui.close();
                             }
+                            // The test room (nvf-play `test_room`): the newest save, then the
+                            // church with the load order's items [design: Light, 2026-12-04].
+                            if let Some(s) = self.newest.clone() {
+                                if ui.button("Open test room").on_hover_text("Loads your newest save, then goes to the test church with every item laid out").clicked() {
+                                    self.start(ctx, Start::TestRoom(s.path));
+                                    ui.close();
+                                }
+                            }
                             ui.separator();
                             let mut close = self.launcher_flag("CloseOnPlay", false);
                             if ui.checkbox(&mut close, "Close the launcher when the game starts").changed() {
@@ -1587,7 +1763,7 @@ impl App {
     }
 }
 
-const REPO: &str = "https://github.com/LootJunkieAzza/NVForever";
+const REPO: &str = crate::fork::REPO;
 
 /// A drop that did not come with a real path (the name only). The bytes are written
 /// aside and installed from there, so a name alone never becomes an empty mod folder.
@@ -1611,6 +1787,11 @@ const COOP_ABOUT: &str = "Play the Mojave with friends: one player hosts a lobby
 const BENCH_ABOUT: &str = "Measures how smoothly NVForever runs on this PC: a camera flies the same route through each scene while every frame's time is recorded. Close other programs first.";
 /// The fixed look: the benchmark's own window (engine `--size`'s default, checked by a test).
 const BENCH_FIXED: &str = "The same on every PC, in the benchmark's 1280×800 window: compare results between PCs and builds.";
+/// The fixed look's Quality choice (engine `--benchmark-quality`): the game folder's quality
+/// presets, the rows of the game's Quality preset row (quality.rs, Settings › Graphics ›
+/// Quality); and the line instead of the choice when the folder has none of the files.
+const BENCH_QUALITY: &str = "Quality applies one of the game folder's quality presets (low.ini to VeryHigh.ini) over the look: the rows the Quality preset row sets in Settings › Graphics. Results compare only at the same quality.";
+const BENCH_NO_QUALITY: &str = "The game folder has no quality presets (low.ini to VeryHigh.ini), so the fixed look runs at its own settings.";
 const BENCH_MINE: &str = "Your Graphics and Display settings from NVForever.ini, in a window of your window size, or, with Full screen on, filling the main display at its own resolution. Compares only with runs of the same settings.";
 /// The stock scenes clear the mod folders and load the base game (engine `Job::builtin`).
 const BENCH_BASE_ONLY: &str = "The New Vegas scenes load the base game only: your mods are not used.";
@@ -1858,7 +2039,24 @@ fn menu_fits(kind: &menu::Kind, v: &str) -> bool {
     match kind {
         menu::Kind::Switch => matches!(v.trim(), "0" | "1"),
         menu::Kind::Slider { .. } => v.trim().parse::<f32>().is_ok(),
-        menu::Kind::List { choices } => choices.iter().any(|c| c.name == v),
+        menu::Kind::List { choices } => list_choice(choices, v).is_some(),
+    }
+}
+
+/// A list row's choice for the INI's value `v`: by its name, any case, before a `;` (rows
+/// that keep more after their choice, HDR Output's `On;peak=600;paper=80`) [observed: the
+/// owner's NVForever.ini, 2026-11-27: the page showed that row as a text box]. Nuclear
+/// Sunset fork.
+fn list_choice<'a>(choices: &'a [menu::Choice], v: &str) -> Option<&'a menu::Choice> {
+    let head = v.split(';').next().unwrap_or(v).trim();
+    choices.iter().find(|c| c.name == head).or_else(|| choices.iter().find(|c| c.name.eq_ignore_ascii_case(head)))
+}
+
+/// `name` in place of `v`'s choice, keeping what `v` holds after its first `;`.
+fn with_list_choice(v: &str, name: &str) -> String {
+    match v.split_once(';') {
+        Some((_, rest)) => format!("{name};{rest}"),
+        None => name.to_string(),
     }
 }
 
@@ -1889,12 +2087,14 @@ fn menu_control(ui: &mut egui::Ui, key: &str, kind: &menu::Kind, v: &str, contro
             ui.add_sized([control_w, 20.0], s).changed().then(|| part_text(game_fit(f, *min, *step)))
         }
         menu::Kind::List { choices } => {
-            let shown = choices.iter().find(|c| c.name == v).map_or(v.to_string(), |c| c.label.clone());
+            let now = list_choice(choices, v);
+            let shown = now.map_or(v.to_string(), |c| c.label.clone());
             let mut picked = None;
             egui::ComboBox::from_id_salt(key).width(control_w - 8.0).selected_text(shown).show_ui(ui, |ui| {
                 for c in choices {
-                    if ui.selectable_label(c.name == v, &c.label).clicked() && c.name != v {
-                        picked = Some(c.name.clone());
+                    let on = now.is_some_and(|n| n.name == c.name);
+                    if ui.selectable_label(on, &c.label).clicked() && !on {
+                        picked = Some(with_list_choice(v, &c.name));
                     }
                 }
             });
@@ -2020,7 +2220,14 @@ impl App {
             ui.heading("Settings");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let dirty = !self.edits.is_empty();
-                if ui.add_enabled(dirty, gold_button("Save", dirty)).clicked() {
+                // Nuclear Sunset fork: while the game runs, its next settings write puts every
+                // row back as the game holds it (nvf-play settings.rs `store_now` writes all of
+                // them), so a Save here would be lost. Saved once the game has closed.
+                let game_on = self.running();
+                if game_on && dirty {
+                    ui.label(RichText::new("Close the game to save: it rewrites these when it saves its own").small().color(GOLD));
+                }
+                if ui.add_enabled(dirty && !game_on, gold_button("Save", dirty)).clicked() {
                     let r = self.save_settings();
                     self.after_write(r, Some("Settings saved: the game uses them at its next start."));
                 }
@@ -2565,6 +2772,28 @@ impl App {
         }
     }
 
+    /// The Mods page's work-in-progress notice (#5644): shown over the page, however it was
+    /// reached (the nav, an import, a dropped archive), until OK is clicked, once per launcher
+    /// version (`[Launcher] ModsNoticeSeen`), so an update that changes the mod manager shows it
+    /// again. Escape and a click outside do not close it.
+    fn mods_notice_window(&mut self, ctx: &egui::Context) {
+        if self.page != Page::Mods || !self.mods_notice.unwrap_or_else(|| mods_notice_due(&self.ini_text, version())) {
+            return;
+        }
+        egui::Modal::new(egui::Id::unique("mods-notice")).frame(Frame::window(&ctx.global_style()).inner_margin(Margin::symmetric(24, 20))).show(ctx, |ui| {
+            ui.set_width(520.0);
+            ui.label(RichText::new("Heads up: the mod manager is being overhauled").size(20.0).strong().color(GOLD));
+            ui.add_space(6.0);
+            ui.label(MODS_NOTICE);
+            ui.add_space(10.0);
+            if ui.add(gold_button("OK", true)).clicked() {
+                // Closed for this session even if the INI cannot be written.
+                self.mods_notice = Some(false);
+                self.set_launcher_key(MODS_NOTICE_KEY, version());
+            }
+        });
+    }
+
     #[cfg(windows)]
     fn ffx_card(&mut self, ui: &mut egui::Ui) {
         card(ui, |ui| {
@@ -2926,7 +3155,101 @@ impl App {
         self.clashes = clash_notes(&rows, &self.folder_files);
     }
 
+    /// The Mods page for a Mod Organizer 2 profile: its mods (modlist.txt, MO2's priority
+    /// order, separators as headings) or its plugins (plugins.txt, load order), with a search
+    /// box. Read only: MO2 owns the order, so it is changed there [design].
+    fn mo2_mods_page(&mut self, ui: &mut egui::Ui, dir: &std::path::Path, check: &launch::Mo2Check) {
+        let layout = fnv_install::mo2::Layout::open(&check.instance, Some(&check.profile)).ok();
+        ui.horizontal(|ui| {
+            ui.heading("Mods");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(l) = &layout {
+                    if ui.button("Open profile folder").clicked() {
+                        launch::open_folder(&l.profile);
+                    }
+                    if ui.button("Open mods folder").clicked() {
+                        launch::open_folder(&l.mods);
+                    }
+                }
+            });
+        });
+        ui.label(
+            RichText::new(format!(
+                "From Mod Organizer 2, profile \"{}\" ({}). NVForever plays these as MO2 orders them and never changes them: reorder or switch mods in MO2, then come back. Change the profile on the Game folder page.",
+                check.profile,
+                dir.display()
+            ))
+            .small()
+            .color(WEAK),
+        );
+        ui.separator();
+        let Some(layout) = layout else {
+            ui.label(RichText::new("This profile could not be read.").color(BAD));
+            return;
+        };
+        // Mods: modlist.txt lists the highest priority first; `+` on, `-` off, `*` unmanaged
+        // (the game's own files), and names ending `_separator` are MO2's headings
+        // [documented: MO2 modlist.txt].
+        let modlist = std::fs::read_to_string(layout.profile.join("modlist.txt")).unwrap_or_default();
+        let mods: Vec<(char, String)> = modlist
+            .lines()
+            .filter_map(|l| {
+                let l = l.trim_end();
+                let c = l.chars().next()?;
+                matches!(c, '+' | '-' | '*').then(|| (c, l[1..].to_string()))
+            })
+            .collect();
+        let plugins = layout.profile_plugins().unwrap_or_default();
+        let enabled = mods.iter().filter(|(c, n)| *c == '+' && !n.ends_with("_separator")).count();
+        ui.horizontal(|ui| {
+            if ui.selectable_label(!self.mo2_plugins, format!("Mods ({enabled} on of {})", mods.iter().filter(|(_, n)| !n.ends_with("_separator")).count())).clicked() {
+                self.mo2_plugins = false;
+            }
+            if ui.selectable_label(self.mo2_plugins, format!("Plugins ({})", plugins.len())).clicked() {
+                self.mo2_plugins = true;
+            }
+            ui.add_space(12.0);
+            ui.add(egui::TextEdit::singleline(&mut self.mo2_filter).hint_text("Search").desired_width(220.0));
+        });
+        let filter = self.mo2_filter.trim().to_ascii_lowercase();
+        let shown = |name: &str| filter.is_empty() || name.to_ascii_lowercase().contains(&filter);
+        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            if self.mo2_plugins {
+                for (i, p) in plugins.iter().enumerate().filter(|(_, p)| shown(p)) {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{i:>3}")).monospace().color(WEAK));
+                        ui.label(p.as_str());
+                    });
+                }
+            } else {
+                // Lowest priority at the bottom of modlist.txt: shown top to bottom as MO2's
+                // left pane shows it, lowest first.
+                for (c, name) in mods.iter().rev().filter(|(_, n)| shown(n)) {
+                    if let Some(heading) = name.strip_suffix("_separator") {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new(heading.to_uppercase()).small().strong().color(theme::GOLD_TEXT));
+                        continue;
+                    }
+                    let (mark, colour) = match c {
+                        '+' => ("on ", GOOD),
+                        '-' => ("off", WEAK),
+                        _ => ("game", WEAK),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(mark).monospace().color(colour));
+                        ui.label(RichText::new(name.as_str()).color(if *c == '-' { WEAK } else { ui.visuals().text_color() }));
+                    });
+                }
+            }
+        });
+    }
+
     fn mods_page(&mut self, ui: &mut egui::Ui) {
+        // Playing through a Mod Organizer 2 profile: its mods and plugins, as MO2 has them.
+        if let Some((dir, check)) = self.saved_mo2() {
+            self.mo2_mods_page(ui, &dir, &check);
+            return;
+        }
         let help = "Left: the profile and the mod list. Right: plugins. Drag a row to change priority. Right-click a mod or a plugin. Drop a folder or an archive on the list to install it. Apply saves the lists. Nothing is copied into Data.";
         ui.horizontal(|ui| {
             let unsaved = self.page_unsaved();
@@ -4290,12 +4613,12 @@ impl App {
         ui.horizontal(|ui| {
             let many = self.mod_selected.len() > 1 && self.mod_selected.contains(&name);
             if many {
-                ui.label(RichText::new(format!("Move {} selected mods into recycle?", self.mod_selected.len())).small().color(BAD));
+                ui.label(RichText::new(format!("Move {} selected mods to {BIN}?", self.mod_selected.len())).small().color(BAD));
                 if ui.button("Move").clicked() {
                     self.remove_selected_mods();
                 }
             } else {
-                ui.label(RichText::new(format!("Move {name} into recycle?")).small().color(BAD));
+                ui.label(RichText::new(format!("Move {name} to {BIN}?")).small().color(BAD));
                 if ui.button("Move").clicked() {
                     self.recycle_mod_at(index);
                 }
@@ -4352,8 +4675,14 @@ impl App {
             self.message = Some(("Recycle was not used. The home is in the game folder, the original game's documents, or the mods folder.".into(), true));
             return;
         }
-        match Self::move_mod_aside(&home.mods(), &recycle, &name) {
-            Ok(dest) => {
+        // The system's bin first, where the player can restore it; the launcher's own recycle
+        // folder when the bin refuses (no Trash on that drive, a policy), never a deletion.
+        let moved = match Self::trash_mod(&home.mods(), &name) {
+            Ok(()) => Ok(format!("Moved {name} to {BIN}.")),
+            Err(bin) => Self::move_mod_aside(&home.mods(), &recycle, &name).map(|dest| format!("Could not move {name} to {BIN} ({bin}). Moved it to {} instead.", dest.display())),
+        };
+        match moved {
+            Ok(said) => {
                 self.set_mod_on(index, false);
                 if self.mod_rows.get(index).is_some_and(|r| r.name == name) {
                     self.mod_rows.remove(index);
@@ -4366,7 +4695,7 @@ impl App {
                 self.refresh_plugin_notes();
                 self.mod_selected.remove(&name);
                 self.log_mod(&format!("removed {name}"));
-                self.message = Some((format!("Moved {name} to {}.", dest.display()), false));
+                self.message = Some((said, false));
             }
             Err(e) => self.message = Some((e, true)),
         }
@@ -5641,6 +5970,15 @@ impl App {
         std::fs::rename(&src, &dest).map_err(|e| format!("{}: {e}", src.display()))
     }
 
+    /// Moves a mod folder to the system's bin ([`BIN`]): the Recycle Bin on Windows, the
+    /// freedesktop Trash on Linux, where the player can restore it.
+    fn trash_mod(mods: &Path, name: &str) -> Result<(), String> {
+        let name = Self::one_name(name)?;
+        let src = mods.join(&name);
+        Self::mod_dir_is_inside(&src, mods)?;
+        trash::delete(&src).map_err(|e| e.to_string())
+    }
+
     /// Moves a mod folder into `recycle`. A real file in the game folder is not touched.
     fn move_mod_aside(mods: &Path, recycle: &Path, name: &str) -> Result<PathBuf, String> {
         let name = Self::one_name(name)?;
@@ -6040,6 +6378,9 @@ impl App {
             }
         });
         ui.add_space(12.0);
+        ui.label(RichText::new("MOD ORGANIZER 2").small().strong().color(theme::GOLD_TEXT));
+        self.mo2_card(ui);
+        ui.add_space(12.0);
         ui.label(RichText::new("PROGRAM").small().strong().color(theme::GOLD_TEXT));
         card(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -6277,7 +6618,7 @@ impl App {
                         };
                         ui.label(RichText::new(note).small().color(WEAK));
                         ui.horizontal(|ui| {
-                            if install.is_ok() && ui.button(RichText::new("Update now").strong()).clicked() {
+                            if install.is_ok() && (ui.button(RichText::new("Update now").strong()).clicked() || std::mem::take(&mut self.upd_auto)) {
                                 self.start_update(ui.ctx());
                             }
                             if ui.button("Later").clicked() {
@@ -6421,6 +6762,28 @@ fn preview(body: &str, open: bool) -> (&str, bool) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_list_row_with_more_after_its_choice_keeps_it() {
+        let c = |n: &str| menu::Choice { name: n.into(), label: n.into() };
+        let hdr = vec![c("Off"), c("On")];
+        assert_eq!(list_choice(&hdr, "On;peak=600;paper=80").map(|c| c.name.as_str()), Some("On"));
+        assert_eq!(list_choice(&hdr, "off").map(|c| c.name.as_str()), Some("Off"));
+        assert!(list_choice(&hdr, "Maybe").is_none());
+        assert!(menu_fits(&menu::Kind::List { choices: hdr }, "On;peak=600;paper=80"));
+        assert_eq!(with_list_choice("On;peak=600;paper=80", "Off"), "Off;peak=600;paper=80");
+        assert_eq!(with_list_choice("Quality", "Balanced"), "Balanced");
+    }
+
+    #[test]
+    fn mods_notice_shows_until_acknowledged_in_this_version() {
+        use super::{mods_notice_due, LAUNCHER, MODS_NOTICE_KEY};
+        assert!(mods_notice_due("", "0.9.1"));
+        let seen = super::ini_set("", LAUNCHER, MODS_NOTICE_KEY, "0.9.1");
+        assert!(!mods_notice_due(&seen, "0.9.1"));
+        // A new version shows it again.
+        assert!(mods_notice_due(&seen, "0.9.2"));
+    }
+
     use super::*;
 
     /// Azza's review of #3723 item 10: Play Co-Op starts the plain game, as Play's main
@@ -6451,16 +6814,23 @@ mod tests {
     /// window is the engine's benchmark window (`--size`'s default).
     #[test]
     fn benchmark_page_words() {
-        assert_eq!(bench_scenes_line(false), "The 5 New Vegas scenes.");
+        assert_eq!(bench_scenes_line(false), "The 8 New Vegas scenes.");
         assert!(!bench_scenes_line(false).contains("Tale of Two") && !bench_scenes_line(false).contains("TTW"));
-        assert_eq!(bench_scenes_line(true), "The 5 New Vegas scenes, then the 3 Tale of Two Wastelands scenes: two runs, one after the other.");
+        assert_eq!(bench_scenes_line(true), "The 8 New Vegas scenes, then the 3 Tale of Two Wastelands scenes: two runs, one after the other.");
         let main = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/nvforever/src/main.rs")).unwrap();
         let size = main.split_once("\n    size: String,").and_then(|(before, _)| before.lines().last()).and_then(|l| l.split('"').nth(1)).unwrap();
         assert!(size.contains('x') && BENCH_FIXED.contains(&size.replace('x', "×")), "{size}");
         assert!(BENCH_TIME.contains("{n}"));
+        // The Quality choice names the game's own row, where it is, and the files the engine reads.
+        let quality = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/nvforever/src/quality.rs")).unwrap();
+        assert!(quality.contains("label: \"Quality preset\",") && BENCH_QUALITY.contains("Quality preset row") && BENCH_QUALITY.contains("Settings › Graphics"));
+        for t in [crate::bench::Tier::Low, crate::bench::Tier::VeryHigh] {
+            assert!(BENCH_QUALITY.contains(t.file()) && BENCH_NO_QUALITY.contains(t.file()), "{}", t.file());
+        }
         // Where reports are turned on: the Settings page's Gameplay tab, its Bug Reports rows.
         let layout = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../nvf-settings-layout/src/lib.rs")).unwrap();
         assert!(layout.contains("section(\"Gameplay\", Some(\"Bug Reports\"), &[\"send-reports\""));
+        assert!(layout.contains("section(\"Graphics\", Some(\"Quality\"), &[\"quality\"])"));
         assert!(BENCH_UPLOAD_OFF.contains("Settings › Gameplay › Bug Reports"));
         // The box shows with `[Reports] Send=1` only.
         assert!(reports_on("[Reports]\nSend=1\n") && !reports_on("[Reports]\nSend=0\n") && !reports_on("") && !reports_on("[Settings]\nSend=1\n"));
@@ -6468,6 +6838,17 @@ mod tests {
 
     /// #3117: the close guard holds the window only during the swap; once the new launcher
     /// was started the old one's own close goes through.
+    #[test]
+    fn the_update_aid_presses_update_now_once_and_not_in_the_new_launcher() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>().into_iter();
+        assert!(auto_update(Some("now"), true, args(&[])));
+        assert!(!auto_update(Some("now"), false, args(&[])), "never in a release's launcher");
+        assert!(!auto_update(None, true, args(&[])));
+        assert!(!auto_update(Some("later"), true, args(&[])));
+        assert!(!auto_update(Some("now"), true, args(&["--updated"])), "the started launcher does not update again");
+        assert!(!auto_update(Some("now"), true, args(&["--rolled-back"])));
+    }
+
     #[test]
     fn the_window_closes_once_the_new_launcher_started() {
         assert!(Upd::Installing.refuses_close());
@@ -6864,6 +7245,8 @@ mod tests {
         assert!(!super::App::profile_is_under(&profiles, &profiles));
         assert!(super::App::one_name("a/b").is_err());
         let mods = root.join("mods");
+        assert!(super::App::trash_mod(&mods, "a/b").is_err());
+        assert!(super::App::trash_mod(&mods, "..").is_err());
         let recycle = root.join("recycle");
         std::fs::create_dir_all(mods.join("Bag")).unwrap();
         std::fs::write(mods.join("Bag").join("a.txt"), "x").unwrap();
@@ -6879,6 +7262,9 @@ mod tests {
             std::fs::create_dir_all(&outside).unwrap();
             std::os::unix::fs::symlink(&outside, mods.join("Linked")).unwrap();
             assert!(super::App::move_mod_aside(&mods, &recycle, "Linked").is_err());
+            assert!(mods.join("Linked").exists());
+            // Refused before the bin is asked (the tests never write to the system's bin).
+            assert!(super::App::trash_mod(&mods, "Linked").is_err());
             assert!(mods.join("Linked").exists());
             std::os::unix::fs::symlink(&saved, profiles.join("LinkedProfile")).unwrap();
             assert!(super::App::remove_profile_dir(&profiles.join("LinkedProfile")).is_err());

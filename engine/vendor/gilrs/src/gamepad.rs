@@ -257,6 +257,31 @@ impl Gilrs {
                         return self.next_event_priv(is_blocking, blocking_timeout);
                     }
 
+                    // NVForever diagnostic (2026-12-04): Light's PlayStation pad, without
+                    // DS4Windows, sends only its d-pad; the first raw events of a run are
+                    // logged with the native code, what the mapping makes of it and the
+                    // pad's UUID, to write a mapping that fits.
+                    {
+                        static RAW_SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                        let code = match &event_type {
+                            RawEventType::ButtonPressed(nec) => Some((*nec, 1.0f32, "press")),
+                            RawEventType::AxisValueChanged(v, nec) => Some((*nec, *v as f32, "axis")),
+                            _ => None,
+                        };
+                        if let Some((nec, v, kind)) = code {
+                            if (kind == "press" || v.abs() > 0.0) && RAW_SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 120 {
+                                let pad = self.gamepad(id);
+                                info!(
+                                    "gilrs raw: pad {} uuid {} source {:?}: {kind} code {:?} value {v} -> {:?}",
+                                    id.0,
+                                    uuid::Uuid::from_bytes(pad.uuid()),
+                                    pad.mapping_source(),
+                                    Code(nec),
+                                    pad.axis_or_btn_name(Code(nec))
+                                );
+                            }
+                        }
+                    }
                     let event = match event_type {
                         RawEventType::ButtonPressed(nec) => {
                             let nec = Code(nec);

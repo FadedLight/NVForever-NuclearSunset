@@ -95,6 +95,23 @@ impl Game<'_> {
 /// any other form makes `count` references [hypothesis]. A leveled actor list is placed
 /// as the list itself (resolving it into an actor is Layer 6 actor spawning). Returns
 /// the last reference made.
+impl Game<'_> {
+    /// The test room's shelves (nvf-play `test_room`): one reference of `base`, made as
+    /// PlaceAtMe makes one, at a given place in `cell`, turned to `heading` (radians)
+    /// [design: Light, 2026-12-04, a room with every item to pick up and test].
+    pub fn place_for_test_room(&mut self, base: FormId, cell: Option<FormId>, pos: [f32; 3], heading: f32) -> Result<FormId, String> {
+        self.place_for_test_room_rotated(base, cell, pos, [0.0, 0.0, heading])
+    }
+
+    /// [`Game::place_for_test_room`] with a full rotation (radians), for the pieces of a
+    /// building copied into the test room where they stood in their own cell.
+    pub fn place_for_test_room_rotated(&mut self, base: FormId, cell: Option<FormId>, pos: [f32; 3], rot: [f32; 3]) -> Result<FormId, String> {
+        let r = self.place_scene_base(base, cell, pos, rot, 1)?;
+        note_created(self, r);
+        Ok(r)
+    }
+}
+
 pub fn place_at_me(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let at = ctx.subject_or_player();
     let base = a.form(0)?;
@@ -571,7 +588,12 @@ pub fn set_broadcast_state(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, S
 pub fn set_talking_activator_actor(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
     let e = g.extra.entry(r).or_default();
-    e.talking_actor = a.opt_form(0);
+    let actor = a.opt_form(0);
+    if e.talking_actor != actor {
+        // A new actor has not yet been made to speak for the activator by a force greet.
+        e.dead_voice = false;
+    }
+    e.talking_actor = actor;
     e.talking_actor_set = true;
     none()
 }

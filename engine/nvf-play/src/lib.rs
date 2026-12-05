@@ -129,6 +129,11 @@ pub mod poker_tables;
 pub mod menu;
 pub mod menu_shapes;
 pub mod mod_log;
+pub mod bug_hunt;
+pub mod test_room;
+pub mod sweep;
+pub mod bug_log;
+pub mod mod_list;
 pub mod gas_traps;
 pub mod grass_fire;
 pub mod mines;
@@ -473,9 +478,33 @@ pub struct ItemUsed {
 
 pub struct PlayPlugin(pub PlayData);
 
+/// Inserted before [`PlayPlugin`] when the play mode runs inside a benchmark process
+/// (nvforever's battle scenes, #5421): nothing of the player's is read or written. No INI
+/// ([`settings::SettingsFile`] `None`; nvforever's benchmark registration may read the rows
+/// it reads, once, and never write them), no key bindings read, no launcher page written,
+/// and no save of any kind ([`save::SaveConfig::none`]: no folder, every autosave off).
+#[derive(Resource, Clone, Copy, Debug, Default)]
+pub struct BenchmarkRun;
+
+static BENCHMARK_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether this process's play mode runs inside a benchmark ([`BenchmarkRun`], set when
+/// [`PlayPlugin`] is built): for what reads or writes the player's files outside the app's
+/// resources (the script runtime's mod-file root, the INI's start keys, the console's output
+/// file, the input held).
+pub fn benchmark_run() -> bool {
+    BENCHMARK_RUN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 impl Plugin for PlayPlugin {
     fn build(&self, app: &mut App) {
         let d = self.0;
+        let benchmark = app.world().contains_resource::<BenchmarkRun>();
+        if benchmark {
+            BENCHMARK_RUN.store(true, std::sync::atomic::Ordering::Relaxed);
+            // Before `save::SavePlugin`, whose `init_resource` keeps it.
+            app.insert_resource(save::SaveConfig::none());
+        }
         // Populate `fnv_game::mod_files` read roots before `SimState::new` and
         // `PostStartup` settings load so Stewie modular override folders
         // (`NVSE\Plugins\Tweaks\INIs\*.ini`, `GameSettings\*.ini`) are visible at start.
@@ -531,6 +560,11 @@ impl Plugin for PlayPlugin {
             .add_plugins(poker::PokerPlugin)
             .add_plugins((crime::CrimePlugin, reputation::ReputationPlugin, knockouts::KnockoutsPlugin, after_combat::AfterCombatPlugin))
             .add_plugins((console::ConsolePlugin, soft_keyboard::SoftKeyboardPlugin))
+            .add_plugins(mod_list::ModListPlugin)
+            .add_plugins(bug_log::BugLogPlugin)
+            .add_plugins(bug_hunt::BugHuntPlugin)
+            .add_plugins(test_room::TestRoomPlugin)
+            .add_plugins(sweep::SweepPlugin)
             .add_plugins(editor::EditorPlugin)
             .add_plugins(location_markers::LocationMarkersPlugin)
             .add_plugins(collision_view::CollisionViewPlugin)
@@ -571,7 +605,11 @@ impl Plugin for PlayPlugin {
             .add_plugins((casino_hud::CasinoHudPlugin, flourish::FlourishPlugin, poker_tables::PokerTablesPlugin));
         test_aid::setup(app);
         stress::setup(app);
-        settings::setup(app);
+        if benchmark {
+            settings::setup_for_benchmark(app);
+        } else {
+            settings::setup(app);
+        }
         full_screen_key::setup(app);
     }
 }
@@ -640,4 +678,12 @@ mod tests {
         // From an interior out into another worldspace than the one it was entered from.
         assert_eq!(travel(Some(FREESIDE), None).destination(inside), freeside);
     }
+}
+
+/// Tests that set the process-wide mod-file roots (`fnv_game::mod_files::set_roots`) hold
+/// this while they do, so tests running beside them never read each other's (#5645).
+#[cfg(test)]
+pub(crate) fn mod_roots_test_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
 }

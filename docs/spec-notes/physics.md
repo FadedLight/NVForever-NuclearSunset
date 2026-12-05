@@ -2699,7 +2699,11 @@ start_at_cell_spot`), as `coc` does; a start, door destination or fall with noth
 under it goes there first, else to the nearest door arrival; falls are caught 256 units
 under the cell's lowest collision (`INTERIOR_FELL_THROUGH`, was 800) [engineering choice
 inside the observed window of about 100–410 units]. The last place stood is still tried
-first after a fall [hypothesis; in the capture it was the same spot]. The XMarker and
+first after a fall [hypothesis; in the capture it was the same spot]. With nowhere to
+stand the character is held where it was caught, never lifted to that depth, and the
+lowest collision is read again whenever references' collision comes or goes, so a floor
+made after the load (a save's created statics, the test room's building) comes under it,
+and it is then stood on that floor as one arriving is [design, 2026-12-05]. The XMarker and
 door headings of 0 are [observed] for these cells only.
 `fnv-game`'s `coc_destination` (Layer 5, `crates/fnv-game/src/runner.rs`) still takes the
 first placed reference when a cell has no COCMarkerHeading; the XMarker / door-arrival

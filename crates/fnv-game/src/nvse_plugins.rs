@@ -52,8 +52,11 @@ fn list(g: &mut Game, items: Vec<XVal>) -> XVal {
 /// The script extender files NVForever stands in for, by name without `.dll`, without
 /// regard to case; a name with `.dll` is not found [observed: plugins1 and plugins2, the
 /// five plugins of the owner's Data\NVSE\Plugins and the extender's own nvse_1_4 and
-/// nvse_steam_loader give 1, "jip_nvse.dll" 0].
-const DLLS: [&str; 7] = ["jip_nvse", "johnnyguitar", "showoffnvse", "knvse", "mcm", "nvse_1_4", "nvse_steam_loader"];
+/// nvse_steam_loader give 1, "jip_nvse.dll" 0]. `mlf` is FNV Mod Limit Fix, whose work
+/// (more files open at once than the original allows) NVForever has without it: it has
+/// no such limit [design; observed: the plugin's file is `NVSE\Plugins\mlf.dll` in
+/// Nuclear Sunset's "[DB] - FNV Mod Limit Fix" mod folder].
+const DLLS: [&str; 8] = ["jip_nvse", "johnnyguitar", "showoffnvse", "knvse", "mcm", "nvse_1_4", "nvse_steam_loader", "mlf"];
 
 /// ShowOff's easing of `t` (0–1) by name and mode, 0 in, 1 out, 2 in-out, the Penner
 /// curves; an unknown name gives -1 [observed: plugins1 and plugins2, quad, cubic, quart,
@@ -686,6 +689,7 @@ pub(crate) fn call(g: &mut Game, _ctx: &RunCtx, name: &str, subject: Option<Form
         }
         // The special idle stops (the engine takes it at its next frame); optional
         // `playerPOV` 1/2 scopes `ForceStopIdle` to one player rig [documented: ForceStopIdle].
+        // StopIdle accepts an optional idle form and queues the same actor-wide stop [design].
         "stopidle" | "forcestopidle" => {
             if let Some(a) = subject {
                 let pov = if name == "forcestopidle" {

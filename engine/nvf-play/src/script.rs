@@ -277,6 +277,12 @@ impl ScriptState {
     pub fn pending_game_waiting(&self) -> bool {
         self.pending_game.is_some()
     }
+
+    /// A restored save's LoadGame and PostLoadGame events or its Script Runner load
+    /// files are still to run (under the start's screen, `crate::loading`).
+    pub fn load_moments_pending(&self) -> bool {
+        self.rt.as_ref().is_some_and(|rt| rt.loaded_pending.is_some() || rt.load_files)
+    }
 }
 
 /// The running game and what the engine side remembers between frames.
@@ -295,7 +301,7 @@ pub struct Runtime {
     /// The player answered the open script menu: it closes after this frame's tick (so a
     /// `MenuMode 1001` block still runs once with the button pressed). The menu and the
     /// box that was in front.
-    closing: Option<(u16, Option<FormId>)>,
+    closing: Option<(u16, Option<fnv_game::game::BoxIdentity>)>,
     /// The game in place is a save's, not a new game's: its clock is the save's (the
     /// residents leave it alone, `Core::prepare` in `nvforever::residents`). A restore that
     /// fails installs no runtime ([`run_scripts`]), so `false` is always a new game.
@@ -316,9 +322,6 @@ pub struct Runtime {
     new_game_files_waited: u32,
     /// A save's Script Runner files (`Moment::Load`) wait for the player's models too.
     load_files: bool,
-    /// An actor the player woke by talking to it, and when (`Game::time`): the
-    /// conversation starts once it is off its bed ([`Runtime::talk_when_awake`]).
-    wake_talk: Option<(FormId, f64)>,
     /// The quest the opening starts (`crate::game_start`).
     start: GameStart,
     /// The corner message of a New Game whose `sCharGenQuest` named no quest of the load
@@ -408,12 +411,16 @@ impl ScriptState {
                 None
             }
         });
-        source_compile_mode(unattended);
+        // A benchmark's play mode (#5421) reads nothing of the player's INI.
+        if !crate::benchmark_run() {
+            source_compile_mode(unattended);
+        }
         // Mods' files are written under NVForever's own mods layer, never the game folder;
         // an unattended run in the player's home keeps them in memory, as the settings
-        // (fnv_game::mod_files).
+        // (fnv_game::mod_files), and so does a benchmark's play mode, which writes nothing
+        // into the home (#5421).
         let own_home = std::env::var_os(fnv_install::HOME_ENV).is_some_and(|h| !h.is_empty());
-        let write = (!unattended || own_home).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
+        let write = (!crate::benchmark_run() && (!unattended || own_home)).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
         fnv_game::mod_files::update_roots(|r| r.write = write);
         let loader = off.is_none().then(|| Mutex::new(start_loading(d, refs)));
         ScriptState { loader, rt: None, off, trace, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), pending_game: None, held: false, mod_log: None }
@@ -483,15 +490,6 @@ fn secs(since: Instant) -> f64 {
 pub fn engine_menu_opened(script: Option<&mut ScriptState>, mode: Mode) {
     if let Some(rt) = script.and_then(|s| s.rt.as_mut()) {
         let code = menu_code(mode);
-        if matches!(mode, Mode::Barter(_) | Mode::Container(_)) {
-            let report = fnv_game::ui_loading::prepare_opening(&mut rt.game, code);
-            for change in report.changes {
-                info!("ui: {change}");
-            }
-            for warning in report.warnings {
-                warn!("ui: {warning}");
-            }
-        }
         rt.game.open_menu(code);
         // The container's OnOpen, next frame with the world in place (`Game::queue_ref_event`).
         if let Mode::Container(c) = mode {
@@ -513,9 +511,24 @@ pub fn engine_menu_closed(script: Option<&mut ScriptState>, mode: Mode) {
     }
 }
 
+/// The Script Runner files the player does not want run: `script-runner-skip.txt` beside
+/// NVForever's settings file, one file name per line, `;` or `#` starting a comment line
+/// (`fnv_game::script_runner::SrState::skip`). Missing: none.
+fn script_runner_skip() -> Vec<String> {
+    let Some(path) = fnv_install::EngineHome::user().map(|h| h.config_file().with_file_name("script-runner-skip.txt")) else { return Vec::new() };
+    std::fs::read_to_string(path)
+        .map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with(';') && !l.starts_with('#')).map(str::to_string).collect())
+        .unwrap_or_default()
+}
+
 /// JIP's Script Runner files of a moment (`fnv_game::script_runner`), in the played world;
 /// each file's outcome in the log.
 fn script_runner(rt: &mut Runtime, sim: &mut SimState, m: Moment) {
+    // A benchmark's play mode runs no Script Runner files (#5421): the installed mods'
+    // loose scripts would change the measured scene and may write files.
+    if crate::benchmark_run() {
+        return;
+    }
     let runs = with_world(rt, sim, |rt| rt.game.run_script_runner(m));
     log_script_runner(runs, m);
 }
@@ -722,6 +735,11 @@ impl Runtime {
         // same interval when they start).
         let cfg = GameConfig { frame_seconds: 1.0 / 60.0, package_interval: packages.then_some(PACKAGE_INTERVAL), ..GameConfig::default() };
         let mut game = Game::new(data, World::new(sim.forms, sim.refs, sim.world.config()), cfg);
+        let skip = script_runner_skip();
+        if !skip.is_empty() {
+            info!("script runner: the player's skip list: {}", skip.join(", "));
+            Game::set_script_runner_skip(skip);
+        }
         if let Some(tweaks) = tweaks {
             game.bind_stewie_stat_settings(tweaks);
         }
@@ -749,7 +767,6 @@ impl Runtime {
             new_game_files: false,
             new_game_files_waited: 0,
             load_files: false,
-            wake_talk: None,
             start: GameStart::default(),
             opening_notice: None,
             location: None,
@@ -884,20 +901,22 @@ impl Runtime {
             return true;
         }
         let Some(menu) = self.game.menu.filter(|&m| is_script_menu(m)) else { return false };
-        let front = if menu == MENU_MESSAGE { self.game.boxes.first().copied() } else { None };
-        if let Some(f) = front {
-            if let Some(m) = self.game.message_box.as_mut().filter(|m| m.message == f && m.pressed.is_none()) {
-                let b = button.unwrap_or(0);
-                // A box without buttons shows OK alone: button 0 (#2925).
-                if b < 0 || b as usize >= m.buttons.max(1) {
-                    return false;
-                }
-                m.pressed = Some(b);
+        let front = if menu == MENU_MESSAGE { self.game.front_box_identity() } else { None };
+        if let Some((message, _)) = front {
+            let b = button.unwrap_or(0);
+            let count = self.game.front_box().and_then(|q| q.buttons)
+                .or_else(|| self.game.front_box_state().map(|m| m.buttons))
+                .or_else(|| self.game.data.messages.get(&message).map(|m| m.buttons.len()));
+            // A box without buttons shows OK alone: button 0 (#2925).
+            if b < 0 || count.is_some_and(|n| b as usize >= n.max(1))
+                || self.game.set_front_box_button(b).is_err()
+            {
+                return false;
             }
         }
         info!(
             "script: menu {menu}{} answered ({})",
-            front.map_or_else(String::new, |f| format!(" (message {})", self.game.data.name(f))),
+            front.map_or_else(String::new, |(f, _)| format!(" (message {})", self.game.data.name(f))),
             button.map_or("OK".to_string(), |b| format!("button {b}"))
         );
         self.closing = Some((menu, front));
@@ -905,9 +924,9 @@ impl Runtime {
     }
 
     /// After the tick: close the menu the player answered, if it is still the one open.
-    fn finish_answer(&mut self) {
+    pub(crate) fn finish_answer(&mut self) {
         if let Some((menu, front)) = self.closing.take() {
-            if self.game.menu == Some(menu) && (menu != MENU_MESSAGE || self.game.boxes.first().copied() == front) {
+            if self.game.menu == Some(menu) && (menu != MENU_MESSAGE || self.game.front_box_identity() == front) {
                 self.game.close_menu();
             }
         }
@@ -1226,10 +1245,10 @@ impl Runtime {
             }
             // Asleep in its bed: it wakes and gets up first; the conversation starts
             // once it is up ([`Runtime::talk_when_awake`]; `Game::wake`).
-            if g.asleep(actor) && self.wake_talk.is_none() {
+            if g.asleep(actor) && g.wake_talk.is_none() {
                 g.wake(actor);
                 self.skip.insert(i);
-                self.wake_talk = Some((actor, g.time));
+                g.wake_talk = Some((actor, g.time));
                 info!("dialogue: the player talks to {}, asleep: it wakes and gets up first", g.data.name(actor));
                 done = Some(ByHand::Woken);
                 continue;
@@ -1274,8 +1293,8 @@ impl Runtime {
     /// is off its bed (getting off played), or after [`WAKE_TALK_SECONDS`] whatever
     /// the engine did; not while a menu or another conversation holds the game.
     pub(crate) fn talk_when_awake(&mut self) {
-        let Some((actor, since)) = self.wake_talk else { return };
         let g = &mut self.game;
+        let Some((actor, since)) = g.wake_talk else { return };
         if g.dialogue.is_some() || g.in_menu() {
             return;
         }
@@ -1283,7 +1302,7 @@ impl Runtime {
         if !up && g.time - since < WAKE_TALK_SECONDS {
             return;
         }
-        self.wake_talk = None;
+        g.wake_talk = None;
         match g.start_dialogue(actor, None) {
             Ok(info) if g.dialogue.is_some() => {
                 info!("dialogue: {} is up after {:.1} s{}: the player talks to it, its greeting is {}", g.data.name(actor), g.time - since, if up { "" } else { " (still on its bed)" }, g.data.name(info))
@@ -1479,6 +1498,9 @@ impl Runtime {
                         });
                     }
                     let ctx = fnv_game::game::RunCtx { self_ref: on, ..Default::default() };
+                    // The caller, as a compiled script's call names its own (`Game::other`):
+                    // not the last script's (TogglePipBoy logs it, issue #5713).
+                    (g.other.plugin, g.other.script) = ("test aid".to_string(), None);
                     return match fnv_game::nvse::call(g, &ctx, &func.to_ascii_lowercase(), on, &values) {
                         Some(Ok(value)) => {
                             info!("script: test aid calls {func}{} = {value:?}", on.map(|r| format!(" on {}", g.data.name(r))).unwrap_or_default());
@@ -2315,6 +2337,89 @@ fn start_menu_frames(rt: &mut Runtime) {
     info!("scripts: the start menu's MenuMode 1013 blocks ran {START_MENU_FRAMES} frames before the game, as under the original's main menu");
 }
 
+/// `NVF_PLAY_TEST_SCRIPT_TIMES=<seconds>`: every that many real seconds, the scripts and parts of
+/// the tick that took the most time since (`fnv_game::script_times`). Measuring only.
+fn log_script_times() {
+    use std::sync::{Mutex, OnceLock};
+    static EVERY: OnceLock<Option<f64>> = OnceLock::new();
+    static LAST: Mutex<Option<(Instant, u32)>> = Mutex::new(None);
+    let every = EVERY.get_or_init(|| {
+        let every = std::env::var("NVF_PLAY_TEST_SCRIPT_TIMES").ok()?.trim().parse::<f64>().ok().filter(|v| *v > 0.0)?;
+        fnv_game::script_times::enable();
+        Some(every)
+    });
+    let Some(every) = *every else { return };
+    let Ok(mut last) = LAST.lock() else { return };
+    let (since, frames) = last.get_or_insert_with(|| (Instant::now(), 0));
+    *frames += 1;
+    let seconds = since.elapsed().as_secs_f64();
+    if seconds < every {
+        return;
+    }
+    let frames = f64::from(std::mem::take(frames));
+    *since = Instant::now();
+    let all = fnv_game::script_times::take();
+    let total: f64 = all.iter().map(|t| t.seconds).sum();
+    info!("script times: {seconds:.1} s, {frames:.0} frames, {:.3} ms a frame in {} scripts and parts", total * 1e3 / frames, all.len());
+    for t in all.iter().take(25) {
+        info!("script times: {:.3} ms a frame, {:.1} calls a frame, longest {:.1} ms: {}", t.seconds * 1e3 / frames, f64::from(t.calls) / frames, t.longest * 1e3, t.name);
+    }
+}
+
+/// The original's main menu is its start menu: its MenuMode 1013 blocks run there
+/// before the game, where MCM mods add themselves to MCM's list; NVForever comes
+/// straight into the game, so a second of them runs first (fnv_game, module notes). Then
+/// a loaded save's LoadGame and PostLoadGame events. Once, in the first script frame, or
+/// under the start's loading screen for a save ([`ScriptState::load_moments_pending`]).
+fn come_through(rt: &mut Runtime) {
+    if rt.came_through {
+        return;
+    }
+    rt.came_through = true;
+    // A run that begins in a save ran them before the save was read (`run_scripts`).
+    if !std::mem::take(&mut rt.start_frames_before_load) {
+        start_menu_frames(rt);
+    }
+    if let Some(path) = rt.loaded_pending.take() {
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let n = rt.game.dispatch_event("LoadGame", vec![fnv_script::vm::XVal::Str(name)], None) + rt.game.dispatch_event("PostLoadGame", vec![fnv_script::vm::XVal::Num(1.0)], None);
+        info!("scripts: LoadGame and PostLoadGame after the start menu's frames ({n} handlers ran)");
+        // Its Script Runner files wait for the player's models, as a new game's do.
+        rt.load_files = true;
+        rt.game.scene.watch(FormId::PLAYER_REF);
+    }
+}
+
+/// The new game's files run once the player's models are in place, as in the
+/// original, where a new game's scripts start with the player loaded [observed: B42
+/// Inertia's `ln_B42Inertia.txt` asks `Player.GetNifScale "NeckController" 2` one
+/// frame after it runs; on NVForever's first frame the first-person tree was not yet
+/// told, the answer was 0 and its "Install latest Compatibility Skeleton" box showed,
+/// log nvforever-20261125-152502-11852.log; from a save the same question reads 1,
+/// log nvforever-20261125-153358-7876.log]. At most NEW_GAME_FILES_WAIT frames. A
+/// save's load files likewise.
+fn runner_start_files(rt: &mut Runtime) {
+    if !(rt.new_game_files || rt.load_files) {
+        return;
+    }
+    let ready = !rt.game.scene.uses_separate_player_models() || rt.game.scene.has_tree(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::FirstPerson);
+    rt.new_game_files_waited += 1;
+    if ready || rt.new_game_files_waited > NEW_GAME_FILES_WAIT {
+        if !ready {
+            info!("script runner: new game files run without the player's first-person model after {NEW_GAME_FILES_WAIT} frames");
+        }
+        rt.new_game_files_waited = 0;
+        // A benchmark run runs no Script Runner files (upstream).
+        let files = !crate::benchmark_run();
+        if std::mem::take(&mut rt.load_files) && files {
+            log_script_runner(rt.game.run_script_runner(Moment::Load), Moment::Load);
+        }
+        if std::mem::take(&mut rt.new_game_files) && files {
+            log_script_runner(rt.game.run_script_runner(Moment::NewGame), Moment::NewGame);
+        }
+    }
+}
+
 /// One frame of scripts, then their effects.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_scripts(
@@ -2526,6 +2631,18 @@ pub(crate) fn run_scripts(
         if screen.active() {
             if let Some(rt) = st.rt.as_mut() {
                 rt.game.loading = true;
+                // A loaded save's LoadGame and PostLoadGame handlers and its Script Runner
+                // load files run under the start's screen once all else is in
+                // (`crate::loading`, `Loading::mods_turn`): seconds of mods' setup
+                // (RefreshAnimData, FileExists, CompileScript) froze the first frames
+                // after the screen before [the owner's tester, 2026-12-03: "the game
+                // loads in and then I have to wait for it to load up a second time"].
+                if screen.mods_turn && !paused.0 {
+                    with_world(rt, &mut sim, |rt| {
+                        come_through(rt);
+                        runner_start_files(rt);
+                    });
+                }
             }
         }
         return;
@@ -2612,21 +2729,7 @@ pub(crate) fn run_scripts(
         // The original's main menu is its start menu: its MenuMode 1013 blocks run there
         // before the game, where MCM mods add themselves to MCM's list; NVForever comes
         // straight into the game, so a second of them runs first (fnv_game, module notes).
-        if !rt.came_through {
-            rt.came_through = true;
-            // A run that begins in a save ran them before the save was read (`run_scripts`).
-            if !std::mem::take(&mut rt.start_frames_before_load) {
-                start_menu_frames(rt);
-            }
-            if let Some(path) = rt.loaded_pending.take() {
-                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                let n = rt.game.dispatch_event("LoadGame", vec![fnv_script::vm::XVal::Str(name)], None) + rt.game.dispatch_event("PostLoadGame", vec![fnv_script::vm::XVal::Num(1.0)], None);
-                info!("scripts: LoadGame and PostLoadGame after the start menu's frames ({n} handlers ran)");
-                // Its Script Runner files wait for the player's models, as a new game's do.
-                rt.load_files = true;
-                rt.game.scene.watch(FormId::PLAYER_REF);
-            }
-        }
+        come_through(rt);
         rt.observe_inventory();
         let aid_from = rt.game.events.len();
         for &(item, limb) in &used {
@@ -2651,23 +2754,7 @@ pub(crate) fn run_scripts(
         // told, the answer was 0 and its "Install latest Compatibility Skeleton" box showed,
         // log nvforever-20261125-152502-11852.log; from a save the same question reads 1,
         // log nvforever-20261125-153358-7876.log]. At most NEW_GAME_FILES_WAIT frames.
-        if rt.new_game_files || rt.load_files {
-            let ready = !rt.game.scene.uses_separate_player_models()
-                || rt.game.scene.has_tree(FormId::PLAYER_REF, fnv_game::nif_blocks::ModelView::FirstPerson);
-            rt.new_game_files_waited += 1;
-            if ready || rt.new_game_files_waited > NEW_GAME_FILES_WAIT {
-                if !ready {
-                    info!("script runner: new game files run without the player's first-person model after {NEW_GAME_FILES_WAIT} frames");
-                }
-                rt.new_game_files_waited = 0;
-                if std::mem::take(&mut rt.load_files) {
-                    log_script_runner(rt.game.run_script_runner(Moment::Load), Moment::Load);
-                }
-                if std::mem::take(&mut rt.new_game_files) {
-                    log_script_runner(rt.game.run_script_runner(Moment::NewGame), Moment::NewGame);
-                }
-            }
-        }
+        runner_start_files(rt);
         if std::mem::take(&mut rt.opening_pending) {
             // The extender's NewGame event as the new game begins; a `--cell` start is
             // the console's CenterOnCell from the main menu, which runs none
@@ -2734,6 +2821,7 @@ pub(crate) fn run_scripts(
             .filter(|(_, t)| *t > 0.0)
             .collect();
         with_ray_caster(&mut phys, &play.0, location.world, || rt.game.tick());
+        log_script_times();
         apply_pushes(&mut rt.game, &mut phys);
         rt.ticked = true;
         crate::aid::after_tick(rt, aid_from);
@@ -2942,10 +3030,38 @@ pub(crate) fn run_scripts(
     rt.game.hud.sync_corner_queue(corner.total());
 }
 
+/// Game seconds a script's Pip-Boy lock (DisablePlayerControls, the Pip-Boy group) may
+/// hold outside a story scene before it is let go [design: Light, 2026-12-04, the
+/// Pip-Boy would not open; observed in his log: "Pip-Boy disabled by scripts" for
+/// minutes. B42 Inject turns the Pip-Boy off for an item's animation and on again only
+/// when that animation's detach event comes; one that never comes left it off].
+const PIPBOY_LOCK_LIMIT: f64 = 60.0;
+
+/// Self-fix: let go of a Pip-Boy lock held past [`PIPBOY_LOCK_LIMIT`] that no story
+/// scene holds (`Game::story_locked`), logged once per release.
+fn release_stale_pipboy_lock(script: &mut ScriptState, since: &mut Option<f64>) {
+    const PIPBOY: usize = 1;
+    let Some(rt) = script.rt.as_mut() else { return };
+    let g = &mut rt.game;
+    if !g.player.controls_disabled[PIPBOY] || g.story_locked[PIPBOY] || g.dialogue.is_some() {
+        *since = None;
+        return;
+    }
+    let start = *since.get_or_insert(g.time);
+    if g.time - start < PIPBOY_LOCK_LIMIT {
+        return;
+    }
+    let by = g.player.controls_disabled_by.as_ref().map_or_else(|| "an unknown script".to_string(), |c| c.unit.to_string());
+    info!("self-fix: the Pip-Boy was held off by {by} for {:.0} s outside a scene: let go", g.time - start);
+    g.player.controls_disabled[PIPBOY] = false;
+    *since = None;
+}
+
 /// The control groups scripts turned off or on this frame reach the player's controls
 /// (`control::ControlLocks`; the next frame's input obeys them), the log and the trace
 /// (a `controls` line with the groups now disabled).
-fn sync_locks(mut script: ResMut<ScriptState>, mut locks: ResMut<ControlLocks>, mut stats: ResMut<crate::control::LockStats>) {
+fn sync_locks(mut script: ResMut<ScriptState>, mut locks: ResMut<ControlLocks>, mut stats: ResMut<crate::control::LockStats>, mut pipboy_since: Local<Option<f64>>) {
+    release_stale_pipboy_lock(&mut script, &mut pipboy_since);
     let now = script.locks();
     if *locks == now {
         return;
@@ -2968,7 +3084,9 @@ fn sync_locks(mut script: ResMut<ScriptState>, mut locks: ResMut<ControlLocks>, 
     if names.is_empty() {
         info!("player controls: all enabled");
     } else {
-        info!("player controls: {} disabled by scripts", names.join(", "));
+        // Who holds them, so a lock that never lets go can be traced to its script.
+        let by = script.rt.as_ref().and_then(|rt| rt.game.player.controls_disabled_by.as_ref()).map_or_else(String::new, |c| format!(" (last: {})", c.unit));
+        info!("player controls: {} disabled by scripts{by}", names.join(", "));
     }
     script.trace_note(serde_json::json!({"kind": "controls", "disabled": names}));
 }
@@ -3005,12 +3123,18 @@ type EngineMenus<'w> = (
 fn hold_player(
     script: Res<ScriptState>,
     active: Res<ActiveMenu>,
-    (paused, wait): (Res<crate::pause::Paused>, Res<crate::wait::WaitMenu>),
+    (paused, wait, mod_list, bug_log): (Res<crate::pause::Paused>, Res<crate::wait::WaitMenu>, Option<Res<crate::mod_list::ModList>>, Option<Res<crate::bug_log::BugLog>>),
     (terminal, lockpick, console, recipe, roulette, repair): EngineMenus,
     (blackjack, poker, caravan, wheel, slots): (Option<Res<crate::blackjack::BlackjackScreen>>, Res<crate::poker::PokerScreen>, Option<Res<crate::caravan::CaravanScreen>>, Option<Res<crate::companion_wheel::WheelScreen>>, Option<Res<crate::slots::SlotsScreen>>),
     state: Res<State<PlayState>>,
     mut next: ResMut<NextState<PlayState>>,
 ) {
+    // Our Mod List and Bug Log panels hold `Menu` too; without this they were sent back to
+    // `Playing` (and closed) the frame they opened [observed 2026-11-21: "bug log: open",
+    // then the pointer hidden and the world running on].
+    if mod_list.is_some_and(|m| m.open) || bug_log.is_some_and(|b| b.open) {
+        return;
+    }
     // The pause menu is also a `PlayState::Menu` without an engine menu: it is its own.
     // So are the wait menu (`crate::wait`), a terminal (`crate::terminal`), the
     // lockpicking menu (`crate::lockpick`), the console (`crate::console`), the recipe
@@ -3074,7 +3198,8 @@ fn log_event(data: &GameData, e: &Event) {
 /// INI and JSON writes flush synchronously to disk [design]. No-op when no `gx_` files
 /// exist or exit scripts have already run.
 fn run_exit_scripts(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptState>, mut sim: ResMut<SimState>) {
-    if exit.read().next().is_none() {
+    // A benchmark's play mode runs no Script Runner files (#5421).
+    if exit.read().next().is_none() || crate::benchmark_run() {
         return;
     }
     let st = &mut *script;
@@ -3213,7 +3338,6 @@ impl ScriptState {
             new_game_files: false,
             new_game_files_waited: 0,
             load_files: false,
-            wake_talk: None,
             start: GameStart::default(),
             opening_notice: None,
             location: None,
@@ -3266,6 +3390,9 @@ mod hand_tests;
 
 #[cfg(test)]
 mod menu_open_tests;
+
+#[cfg(test)]
+mod dehydration_stage_tests;
 
 #[cfg(test)]
 mod restore_tests {
@@ -3427,6 +3554,64 @@ mod no_messages_tests {
         assert!(s.answered(), "the box closes after the frame's scripts");
     }
 
+    #[test]
+    fn two_box_owners_read_their_own_reply_once_after_both_close() {
+        use fnv_game::{data::Compiled, game::{GameEnv, RunCtx}};
+        use fnv_script::{ScriptKind, ScriptUnit, UnitOwner};
+
+        let mut st = ScriptState::over_no_plugins();
+        let g = &mut st.rt.as_mut().unwrap().game;
+        let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = fnv_esm::Schema::load_dir(schemas.join("fnv")).unwrap();
+        let catalogue = serde_json::from_slice(&std::fs::read(schemas.join("script/functions.json")).unwrap()).unwrap();
+        let order = fnv_esm::LoadOrder::new(&[]).unwrap();
+        let mut data = GameData::build(&order, &schema, g.data.table.clone(), &catalogue, g.world.placed);
+        let script = FormId(0x900);
+        let source = r#"short picked
+short again
+Begin OnActivate
+MessageBoxEx "Proceed?|Continue|More|Cancel"
+End
+Begin GameMode
+set picked to GetButtonPressed
+set again to GetButtonPressed
+End"#;
+        let compiled = fnv_script::compile::compile_runtime(source, &data.table, &GameEnv { g });
+        assert!(compiled.errors().next().is_none(), "{:?}", compiled.diags);
+        let decoded = fnv_script::decode(&compiled.bytes, &data.table);
+        let unit = ScriptUnit {
+            plugin: "fixture".into(), owner: UnitOwner::Other { sig: "SCPT".into(), form: script.0, ordinal: 0 },
+            kind: ScriptKind::Object, header: Default::default(), variables: compiled.variables,
+            refs: compiled.refs, has_scda: true, bytes: compiled.bytes, source: Some(source.into()),
+        };
+        data.scripts.insert(script, data.units.len());
+        data.units.push(Compiled::new(unit, decoded.program, 0));
+        g.data = Box::leak(Box::new(data));
+
+        let owners = [FormId(0x901), FormId(0x902)];
+        for reference in owners {
+            let key = InstKey::Ref { reference };
+            let ctx = RunCtx { self_ref: Some(reference), ..Default::default() };
+            assert!(g.run_event(key, script, event::ON_ACTIVATE, None, ctx));
+        }
+        assert_eq!(g.boxes, [FormId(0), FormId(0)]);
+        for button in [2, 1] {
+            assert!(st.answer(Some(button), "fixture"));
+            st.rt.as_mut().unwrap().finish_answer();
+        }
+
+        let g = &mut st.rt.as_mut().unwrap().game;
+        assert!(g.boxes.is_empty() && g.menu.is_none());
+        // Read after both closures, in reverse owner order.
+        for (reference, button) in owners.into_iter().zip([2.0, 1.0]).rev() {
+            let key = InstKey::Ref { reference };
+            let ctx = RunCtx { self_ref: Some(reference), ..Default::default() };
+            assert!(g.run_event(key, script, event::GAME_MODE, None, ctx));
+            assert_eq!(g.var(key, 1), Value::Num(button));
+            assert_eq!(g.var(key, 2), Value::Num(-1.0));
+        }
+    }
+
     /// A box with buttons still refuses a button it does not have.
     #[test]
     fn a_box_with_buttons_refuses_a_button_past_its_last() {
@@ -3455,8 +3640,6 @@ mod exit_script_tests {
     use super::*;
     use fnv_game::mod_files::{set_roots, Roots};
 
-    static ROOTS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
     fn fresh_app() -> App {
         let mut app = App::new();
         let st = ScriptState::over_no_plugins();
@@ -3474,7 +3657,7 @@ mod exit_script_tests {
 
     #[test]
     fn app_exit_runs_gx_scripts_once_and_flushes_cached_ini_to_disk() {
-        let _guard = ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::mod_roots_test_lock();
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let base = std::env::temp_dir().join(format!("nvf-play-gx-exit-{}-{stamp}", std::process::id()));
         let data = base.join("game/Data");
@@ -3526,7 +3709,7 @@ mod exit_script_tests {
 
     #[test]
     fn app_exit_without_gx_scripts_is_a_vanilla_no_op() {
-        let _guard = ROOTS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = crate::mod_roots_test_lock();
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let base = std::env::temp_dir().join(format!("nvf-play-gx-empty-{}-{stamp}", std::process::id()));
         std::fs::create_dir_all(&base).unwrap();

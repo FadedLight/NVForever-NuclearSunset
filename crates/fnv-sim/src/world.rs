@@ -529,6 +529,23 @@ impl Snapshot {
         self.word_pos().map(|_| ())
     }
 
+    /// Leave the created references standing in `cell` out of this snapshot, kept as
+    /// deleted ones are ([`World::snapshot`]: FormID and base form only) [design: the test
+    /// room is rebuilt on every visit and nothing of it goes into a save]. Returns how many.
+    pub fn leave_out_created_in(&mut self, cell: FormId) -> usize {
+        let gone: Vec<FormId> = self.refs.range(FormId::FIRST_DYNAMIC..).filter(|(_, s)| s.cell == Some(cell)).map(|(&id, _)| id).collect();
+        for id in &gone {
+            if let Some(s) = self.refs.remove(id) {
+                self.deleted_created.insert(*id, s.base);
+            }
+            self.ref_levels.remove(id);
+            self.death_items.remove(id);
+            self.created_inventory_sources.remove(id);
+            self.default_open.remove(id);
+        }
+        gone.len()
+    }
+
     fn word_pos(&self) -> Result<u128, String> {
         self.rng_word_pos.parse().map_err(|_| format!("bad rng_word_pos {:?}", self.rng_word_pos))
     }
@@ -3093,7 +3110,7 @@ impl<'a> World<'a> {
             // game, docs/spec-notes/simulation.md §1: `<mine>.Activate player` on two
             // placed frag mines in Nipton left them enabled and in place and gave no Frag
             // Mine (`bl_placed_mines`, `L4.sim.trace.nipton_placed_mines`)]
-            BaseData::Projectile { .. } if scripted => Outcome::NoDefault { sig: "PROJ".into() },
+            BaseData::Projectile { .. } if scripted && actor != FormId::PLAYER_REF => Outcome::NoDefault { sig: "PROJ".into() },
             // The player's own activation disarms it, even while its fuse burns: the mine
             // becomes the weapon that fires it, a loose item where it lay, taken with the
             // next activation [owner 2026-10-19: "one activate on a live mine will disarm

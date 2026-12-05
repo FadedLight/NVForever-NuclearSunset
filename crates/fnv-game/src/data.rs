@@ -57,6 +57,17 @@ impl Compiled {
         self.program.blocks.iter().any(|b| b.event == event)
     }
 
+    /// Whether the script calls `IsAnimPlaying` anywhere (#5795): Fallout 3's
+    /// `VendorMerchantContainerScript` waits for its container's lid to play before it
+    /// fills the container, so such a container is opened through its menu, which plays
+    /// the lid, and not listed by Quick Loot (nvf-play `quick_loot.rs`).
+    pub fn calls_is_anim_playing(&self) -> bool {
+        const IS_ANIM_PLAYING: u16 = 0x1128;
+        let mut calls = std::collections::BTreeMap::new();
+        crate::intro::calls(&self.program, &mut calls);
+        calls.contains_key(&IS_ANIM_PLAYING)
+    }
+
     /// Whether a GameMode block of the script tests that a reference is not in the
     /// player's cell: an If condition with `GetInSameCell … 0 ==` or `GetInSameCell … 1 !=`
     /// (`Game::run_far_frame`'s rule). Such a branch can only do anything while the
@@ -1747,19 +1758,32 @@ pub type Fields = Vec<([u8; 4], Json)>;
 
 pub struct RecordFields {
     schema: Schema,
-    records: HashMap<FormId, (Record, OnceLock<Fields>)>,
+    records: HashMap<FormId, (Record, u16, OnceLock<Fields>)>,
+    /// Per plugin, a FormID's master index (its top byte) to its load-order index
+    /// (`LoadOrder::to_global`), so a decoded FormID field names the load-order form.
+    masters: Vec<[u8; 256]>,
 }
 
 impl RecordFields {
-    fn new(schema: &Schema, records: impl IntoIterator<Item = (FormId, Record)>) -> RecordFields {
-        RecordFields { schema: schema.clone(), records: records.into_iter().map(|(f, r)| (f, (r, OnceLock::new()))).collect() }
+    fn new(schema: &Schema, lo: &LoadOrder, records: impl IntoIterator<Item = (FormId, usize, Record)>) -> RecordFields {
+        let masters = (0..lo.plugins.len()).map(|pi| std::array::from_fn(|i| lo.to_global(pi, (i as u32) << 24).map_or(pi as u8, |g| (g >> 24) as u8))).collect();
+        RecordFields { schema: schema.clone(), records: records.into_iter().map(|(f, pi, r)| (f, (r, pi as u16, OnceLock::new()))).collect(), masters }
     }
 
-    /// The decoded subrecords of `form`, in record order; `None` when it is not a
-    /// winning record of a [`FIELD_SIGS`] type.
+    /// The decoded subrecords of `form`, in record order, FormID fields as load-order
+    /// FormIDs; `None` when it is not a winning record of a [`FIELD_SIGS`] type.
+    ///
+    /// The fields were read file-local before 2026-12-03, so a plugin's WRLD CNAM read
+    /// its own master index: Desert Natural Weathers' `GetCurrentClimate` gave
+    /// 0x0904D94B, not its AADNClimate, its OnCellEnter handler returned before
+    /// zeroing the DLC weathers' gating globals, and Dead Money weather rolled in the
+    /// Mojave [observed: Nuclear Sunset, 2026-12-03].
     pub fn get(&self, form: &FormId) -> Option<&Fields> {
-        let (r, fields) = self.records.get(form)?;
-        Some(fields.get_or_init(|| numeric_fields(&self.schema, r)))
+        let (r, pi, fields) = self.records.get(form)?;
+        Some(fields.get_or_init(|| {
+            let map = self.masters.get(usize::from(*pi));
+            numeric_fields(&self.schema, r, &|local| map.map_or(local, |m| (u32::from(m[(local >> 24) as usize]) << 24) | (local & 0x00FF_FFFF)))
+        }))
     }
 
     /// How many records there are (decoded or not).
@@ -1787,21 +1811,43 @@ const ACTOR_SUBS: [[u8; 4]; 25] = [
 
 /// A record's subrecords decoded by the schema, with each enum as its number (the
 /// decoder names them) so a script getter can return it.
-fn numeric_fields(schema: &Schema, r: &Record) -> Vec<([u8; 4], Json)> {
-    let mut ctx = DecodeCtx { schema, on_formid: None };
+fn numeric_fields(schema: &Schema, r: &Record, to_global: &dyn Fn(u32) -> u32) -> Vec<([u8; 4], Json)> {
     let mut out = Vec::new();
     let actor = matches!(&r.header.sig, b"NPC_" | b"CREA");
     for s in r.subrecords().unwrap_or_default() {
         if actor && !ACTOR_SUBS.contains(&s.sig) {
             continue;
         }
-        let Some(mut v) = decode_sub(&r.header.sig, &s, &mut ctx).value else { continue };
+        let mut seen: Vec<u32> = Vec::new();
+        let mut note = |f: u32| seen.push(f);
+        let decoded = decode_sub(&r.header.sig, &s, &mut DecodeCtx { schema, on_formid: Some(&mut note) }).value;
+        let Some(mut v) = decoded else { continue };
         if let Some(def) = schema.lookup(&r.header.sig, &s.sig) {
             enums_to_numbers(schema, &def.ty, &mut v);
+        }
+        if !seen.is_empty() {
+            formids_to_global(&mut v, &seen, to_global);
         }
         out.push((s.sig, v));
     }
     out
+}
+
+/// Rewrite the FormID values the decoder met (`seen`, file-local, written as
+/// `fnv_esm::decode::formid_str`) as load-order FormIDs. 0 (none) stays 0.
+fn formids_to_global(v: &mut Json, seen: &[u32], to_global: &dyn Fn(u32) -> u32) {
+    match v {
+        Json::String(s) => {
+            if let Some(&l) = seen.iter().find(|&&l| *s == fnv_esm::decode::formid_str(l)) {
+                if l != 0 {
+                    *s = fnv_esm::decode::formid_str(to_global(l));
+                }
+            }
+        }
+        Json::Array(a) => a.iter_mut().for_each(|x| formids_to_global(x, seen, to_global)),
+        Json::Object(o) => o.values_mut().for_each(|x| formids_to_global(x, seen, to_global)),
+        _ => {}
+    }
 }
 
 fn enums_to_numbers(schema: &Schema, t: &TypeDef, v: &mut Json) {
@@ -2015,7 +2061,7 @@ impl GameData {
             .collect();
         clock.lap("object bounds");
         let form_flags: HashMap<FormId, u32> = winners.iter().filter(|(_, _, r)| r.header.flags != 0).map(|&(g, _, r)| (FormId(g), r.header.flags)).collect();
-        let record_fields = RecordFields::new(schema, winners.iter().filter(|(_, _, r)| FIELD_SIGS.contains(&r.header.sig)).map(|&(g, _, r)| (FormId(g), r.clone())));
+        let record_fields = RecordFields::new(schema, lo, winners.iter().filter(|(_, _, r)| FIELD_SIGS.contains(&r.header.sig)).map(|&(g, pi, r)| (FormId(g), pi, r.clone())));
         let station_flags: HashMap<FormId, u32> = winners.iter().filter(|w| &w.2.header.sig == b"TACT").map(|w| (FormId(w.0), w.2.header.flags)).collect();
         let talking_voices: HashMap<FormId, FormId> = winners
             .iter()

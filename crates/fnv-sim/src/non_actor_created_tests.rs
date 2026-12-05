@@ -39,3 +39,22 @@ fn non_actor_created_index_tracks_non_actors_and_ignores_dynamic_actors() {
     assert_ne!(w2.created_epoch(), epoch1);
     assert_eq!(w2.non_actor_created().map(|(id, _)| id).collect::<Vec<_>>(), vec![drop_ref]);
 }
+
+#[test]
+fn a_snapshot_can_leave_out_the_created_references_of_a_cell() {
+    let mut forms = FormStore::default();
+    let item = FormId(0x0001_0001);
+    forms.sigs.insert(item, *b"MISC");
+    let placed = RefTable::default();
+    let mut w = World::new(&forms, &placed, SimConfig::default());
+    let (room, elsewhere) = (FormId(0x0011_7B98), FormId(0x0000_1234));
+    let shelf = w.place(item, Some(room), [0.0; 3], [0.0; 3], 1).unwrap();
+    let dropped = w.place(item, Some(elsewhere), [0.0; 3], [0.0; 3], 1).unwrap();
+    let mut snap = w.snapshot();
+    assert_eq!(snap.leave_out_created_in(room), 1);
+    let back = World::restore(&forms, &placed, &snap).unwrap();
+    assert_eq!(back.created().map(|(id, _)| id).collect::<Vec<_>>(), vec![dropped]);
+    assert_eq!(back.deleted_base(shelf), Some(item));
+    // The world played on keeps it.
+    assert!(w.peek(shelf).is_some());
+}

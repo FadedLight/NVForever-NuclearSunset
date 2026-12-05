@@ -340,3 +340,17 @@ fn stewie_plugin_version_stays_at_970_gate() {
     run(&mut g, r#"set StewieVer to GetPluginVersion "lStewieAl's Tweaks""#);
     assert_eq!(glob(&g, STEWIE_VER), 970.0);
 }
+
+/// A JIP key handler registered for key 0 (True Leaning's "no key") never fires: 0 is no
+/// key, not every key (jip_events.rs `slots`, keydown/keyup ExactArg).
+#[test]
+fn jip_key_handler_for_key_zero_fires_on_no_key() {
+    let f = fixture();
+    let mut g = new_game(&f);
+    run(&mut g, "SetOnKeyDownEventHandler OnKeyJipUDF 1 0");
+    g.input.held.insert(17);
+    g.tick();
+    g.input.held.insert(30);
+    g.tick();
+    assert_eq!(glob(&g, JIP_COUNT), 0.0);
+}

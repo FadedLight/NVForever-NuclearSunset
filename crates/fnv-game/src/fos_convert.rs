@@ -568,7 +568,7 @@ pub fn convert_fos_with_cosave(
                 if count == 0 {
                     continue;
                 }
-                match raw_form.ok_or("not in save form ID array").and_then(&map_id) {
+                match raw_form.ok_or("not in save form ID array").and_then(map_id) {
                     Ok(id) if matches!(data.sig(id).as_ref(), Some(b"NPC_") | Some(b"CREA")) => {
                         g.player.dead_count.insert(id, u32::from(count));
                         inc_ok("dead_counts");
@@ -656,7 +656,7 @@ pub fn convert_fos_with_cosave(
             inc_skip("created_ref", "32-byte header not understood");
             continue;
         };
-        let base_id = match cr.base.ok_or("not in save form ID array").and_then(&map_id) {
+        let base_id = match cr.base.ok_or("not in save form ID array").and_then(map_id) {
             Ok(id) => id,
             Err(why) => {
                 inc_skip("created_ref", why);
@@ -699,7 +699,7 @@ pub fn convert_fos_with_cosave(
             inc_skip("created_actor", "32-byte header not understood");
             continue;
         };
-        let base_id = match ca.base.ok_or("not in save form ID array").and_then(&map_id) {
+        let base_id = match ca.base.ok_or("not in save form ID array").and_then(map_id) {
             Ok(id) => id,
             Err(why) => {
                 inc_skip("created_actor", why);
@@ -744,6 +744,17 @@ pub fn convert_fos_with_cosave(
         }
         map_id(id)
     };
+
+    // 4a. The quests a new game starts ("Start game enabled") run unless the save says
+    // otherwise: a quest record carries its flags only when they changed, and 446 of the
+    // 467 quest records of a vanilla save on the Strip carry none, its dialogue quests
+    // among them, which the original was running [observed: the owner's nvfstrip.fos,
+    // issue #5686: converted without this, Isaac, Simon and Veronica offered only
+    // Goodbye]. A quest the player's game stopped has its flags, running bit clear.
+    let start: Vec<FormId> = data.quests.values().filter(|q| q.start_enabled()).map(|q| q.form).collect();
+    for q in start {
+        g.quest(q).running = true;
+    }
 
     // 4. Quests (flags, delay, stages, objectives, script variables).
     for qres in fos.quests() {
@@ -865,7 +876,7 @@ pub fn convert_fos_with_cosave(
                 inc_ok("player_sex");
             }
             for raw_sp in &p.spells {
-                match raw_sp.ok_or("not in save form ID array").and_then(&map_id) {
+                match raw_sp.ok_or("not in save form ID array").and_then(map_id) {
                     Ok(sid) if data.sig(sid).as_ref() == Some(b"SPEL") => {
                         let list = &mut g.extra.entry(FormId::PLAYER_REF).or_default().spells;
                         if !list.contains(&sid) {
@@ -1059,7 +1070,7 @@ pub fn convert_fos_with_cosave(
             }
 
             for &(raw_fac, rank) in &p.factions {
-                match raw_fac.ok_or("not in save form ID array").and_then(&map_id) {
+                match raw_fac.ok_or("not in save form ID array").and_then(map_id) {
                     Ok(fid) if data.sig(fid).as_ref() == Some(b"FACT") => {
                         g.extra.entry(FormId::PLAYER_REF).or_default().factions.insert(fid, rank);
                         inc_ok("player_factions");
@@ -1070,7 +1081,7 @@ pub fn convert_fos_with_cosave(
             }
 
             for &raw_tm in &p.teammates {
-                match raw_tm.ok_or("not in save form ID array").and_then(&map_id) {
+                match raw_tm.ok_or("not in save form ID array").and_then(map_id) {
                     Ok(tid) if refs.get(tid).is_some() => {
                         g.extra.entry(tid).or_default().teammate = true;
                         inc_ok("player_teammates");
@@ -1122,7 +1133,7 @@ pub fn convert_fos_with_cosave(
                 if rank == 0 {
                     continue;
                 }
-                match raw_perk.ok_or("not in save form ID array").and_then(&map_id) {
+                match raw_perk.ok_or("not in save form ID array").and_then(map_id) {
                     Ok(pid) if data.perks.contains_key(&pid) || data.sig(pid).as_ref() == Some(b"PERK") => {
                         g.player.perks.insert(pid, rank);
                         inc_ok("player_perks");
@@ -1136,7 +1147,7 @@ pub fn convert_fos_with_cosave(
                 if rank == 0 {
                     continue;
                 }
-                match raw_perk.ok_or("not in save form ID array").and_then(&map_id) {
+                match raw_perk.ok_or("not in save form ID array").and_then(map_id) {
                     Ok(pid) if data.perks.contains_key(&pid) || data.sig(pid).as_ref() == Some(b"PERK") => {
                         g.player.teammate_perks.insert(pid);
                         inc_ok("player_teammate_perks");
@@ -1188,7 +1199,7 @@ pub fn convert_fos_with_cosave(
                 if ae.duration <= 0.0 || ae.worn_item.is_some() || ae.elapsed >= ae.duration {
                     continue;
                 }
-                let source = match ae.source.ok_or("not in save form ID array").and_then(&map_id) {
+                let source = match ae.source.ok_or("not in save form ID array").and_then(map_id) {
                     Ok(id) => id,
                     Err(why) => {
                         inc_skip("player_active_effect", why);
@@ -1396,7 +1407,7 @@ pub fn convert_fos_with_cosave(
             }
         }
         for &(raw_fac, rank) in &ac.factions {
-            match raw_fac.ok_or("not in save form ID array").and_then(&map_id) {
+            match raw_fac.ok_or("not in save form ID array").and_then(map_id) {
                 Ok(fid) if data.sig(fid).as_ref() == Some(b"FACT") => {
                     g.extra.entry(rid).or_default().factions.insert(fid, rank);
                     inc_ok("actor_factions");
@@ -1631,7 +1642,7 @@ pub fn convert_fos_with_cosave(
             }
         }
         if let Some(raw_owner) = re.owner {
-            match raw_owner.ok_or("not in save form ID array").and_then(&map_id) {
+            match raw_owner.ok_or("not in save form ID array").and_then(map_id) {
                 Ok(oid) if matches!(data.sig(oid).as_ref(), Some(b"NPC_" | b"FACT")) => {
                     if let Ok(st) = g.world.get(rid) {
                         st.extra.owner = Some(oid);
@@ -1744,7 +1755,7 @@ pub fn convert_fos_with_cosave(
             }
         }
         for &(raw_fac, rank) in &ca.factions {
-            if let Ok(fid) = raw_fac.ok_or("not in save form ID array").and_then(&map_id) {
+            if let Ok(fid) = raw_fac.ok_or("not in save form ID array").and_then(map_id) {
                 if data.sig(fid).as_ref() == Some(b"FACT") {
                     g.extra.entry(placed_id).or_default().factions.insert(fid, rank);
                     inc_ok("actor_factions");
@@ -1891,7 +1902,7 @@ pub fn convert_fos_with_cosave(
             handled_factions.insert(f.form);
         }
         for (other, modifier, reaction) in f.relations {
-            match other.ok_or("not in save form ID array").and_then(&map_id) {
+            match other.ok_or("not in save form ID array").and_then(map_id) {
                 Ok(oid) => {
                     if reaction <= 3 {
                         g.forms.faction_reactions.entry(fid).or_default().insert(oid, i64::from(reaction));
@@ -1933,7 +1944,7 @@ pub fn convert_fos_with_cosave(
         };
         let mut members = Vec::new();
         for entry in fl.forms {
-            match entry.ok_or("not in save form ID array").and_then(&map_id) {
+            match entry.ok_or("not in save form ID array").and_then(map_id) {
                 Ok(id) => members.push(id),
                 Err(why) => inc_skip("form_list_entry", why),
             }
@@ -1963,7 +1974,7 @@ pub fn convert_fos_with_cosave(
         };
         let mut added_any = false;
         for entry in lv.entries {
-            match entry.item.ok_or("not in save form ID array").and_then(&map_id) {
+            match entry.item.ok_or("not in save form ID array").and_then(map_id) {
                 Ok(item_id) => {
                     if !entry.condition.is_finite() {
                         inc_skip("leveled_list_condition", "non-finite value");
@@ -2146,7 +2157,7 @@ pub fn convert_fos_with_cosave(
             applied_any = true;
         }
         if let Some(raw_owner) = cell.owner {
-            match raw_owner.ok_or("not in save form ID array").and_then(&map_id) {
+            match raw_owner.ok_or("not in save form ID array").and_then(map_id) {
                 Ok(oid) if matches!(data.sig(oid).as_ref(), Some(b"NPC_" | b"FACT")) => {
                     g.forms.cell_owners.insert(cid, oid);
                     inc_ok("cell_owners");

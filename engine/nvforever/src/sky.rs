@@ -1097,9 +1097,28 @@ impl SkyState {
         }
     }
 
+    /// A gating global's value as last read from the simulation.
+    pub fn live_global(&self, id: u32) -> Option<f32> {
+        self.live_globals.get(&id).copied()
+    }
+
+    /// Several gating globals as one frame of the simulation has them; the lists are
+    /// looked at once after all of them. Desert Natural Weathers zeroes some fifty
+    /// globals and sets its own back in one handler, and one roll per global showed
+    /// forty weathers in a frame [observed: Nuclear Sunset, 2026-12-03].
+    pub fn set_live_globals(&mut self, values: impl IntoIterator<Item = (u32, f32)>) {
+        let mut changed = false;
+        for (id, v) in values {
+            changed |= self.live_globals.insert(id, v) != Some(v);
+        }
+        if changed {
+            self.follow_climate(!self.clock_seen);
+        }
+    }
+
     /// The list followed now: the region's or the climate's, and its name.
     fn list(&self) -> (&[Choice], String) {
-        match self.source {
+        match self.followed_source() {
             Some(i) => {
                 let r = &self.regions[i].region;
                 (&self.regions[i].choices, format!("region {} (priority {})", r.edid.as_deref().unwrap_or("?"), r.priority))
@@ -1108,9 +1127,26 @@ impl SkyState {
         }
     }
 
+    /// The region whose list is followed: the overriding region here, unless none of its
+    /// weathers is open now (each gated by a global that is 0), when the climate's list is
+    /// followed instead. Desert Natural Weathers' WeatherMegaton lists only
+    /// MegatonFalloutDecay, gated by MegatonDestroyedWeatherChance (0 until Megaton is
+    /// destroyed): followed regardless, nothing could be rolled and the weather the save
+    /// held stayed for good, Point Lookout's lighthouse fog over Megaton at every hour
+    /// [observed: Light's Save 21, 2026-12-04, "region WeatherMegaton" with
+    /// DLC04PointLookoutLighthouseWthr; hypothesis: the original falls back to the climate].
+    fn followed_source(&self) -> Option<usize> {
+        let i = self.source?;
+        (!self.eligible_in(&self.regions[i].choices).is_empty()).then_some(i)
+    }
+
     /// The entries of the list followed that a roll draws from now.
     fn eligible_now(&self) -> Vec<WeatherChoice> {
-        let (list, _) = self.list();
+        self.eligible_in(self.list().0)
+    }
+
+    /// The entries of `list` a roll draws from now ([`eligible`]).
+    fn eligible_in(&self, list: &[Choice]) -> Vec<WeatherChoice> {
         let h = self.hour;
         let entries: Vec<WeatherChoice> = list.iter().map(Choice::entry).collect();
         eligible(&entries, |g| {
@@ -1127,7 +1163,7 @@ impl SkyState {
         if self.pinned || !self.placed {
             return;
         }
-        let src = self.source.map(|i| self.regions[i].region.form_id);
+        let src = self.followed_source().map(|i| self.regions[i].region.form_id);
         let el = self.eligible_now();
         let key = (src, el.iter().map(|w| w.weather).collect::<Vec<u32>>());
         // The player's Improved Weather tweak: after a short fast travel nothing rolls,
@@ -1157,7 +1193,13 @@ impl SkyState {
             }
         }
         let idx = (self.days_passed as f64 * 24.0 + self.hour as f64).floor() as i64;
-        if why.is_none() && self.climate.volatility > 0 {
+        // Not indoors: there is no sky to change, and a new game's clock jump (Tale of Two
+        // Wastelands' start sets 06:00) rolled the climate's list before any script had
+        // gated it, so Desert Natural Weathers' Dead Money Vista weather was in the init
+        // save and every new game began under it [the owner, 2026-12-04: "It also starts
+        // with a blood moon on new games"; hypothesis: the original's weather does not
+        // change while the player is in an interior]. The hours still count.
+        if why.is_none() && self.climate.volatility > 0 && self.interior.is_none() {
             if let Some(prev) = self.hour_index.filter(|&p| idx > p) {
                 for _ in prev..idx.min(prev + 24) {
                     if roll_due(self.climate.volatility, next_unit(&mut self.rng)) {
@@ -2884,6 +2926,12 @@ pub(crate) fn interior_fog_active(l: fnv_world::lighting::CellLighting) -> bool 
 /// Compose the current cell/weather fog for the main camera. Underwater fog uses
 /// the same composition on exit, without waiting for the next weather refresh.
 pub(crate) fn apply_cell_fog(sky: &SkyState, fog: &mut DistanceFog, emissive_mod: f32, no_interior_fog: bool) {
+    apply_cell_fog_spread(sky, fog, emissive_mod, no_interior_fog, 1.0);
+}
+
+/// [`apply_cell_fog`] with an exterior weather's fog range stretched by `spread` (the
+/// Outdoor Fog Distance tweak, 1: the weather's own) [design: owner 2026-11-20].
+pub(crate) fn apply_cell_fog_spread(sky: &SkyState, fog: &mut DistanceFog, emissive_mod: f32, no_interior_fog: bool, spread: f32) {
     if let Some(l) = sky.interior {
         let color = to_color(l.fog_color.map(fnv_world::sky::srgb_to_linear));
         if interior_fog_active(l) {
@@ -2899,6 +2947,7 @@ pub(crate) fn apply_cell_fog(sky: &SkyState, fog: &mut DistanceFog, emissive_mod
     } else {
         let range = sky.fog_override.map(|(n, f)| (n, f, 1.0)).or_else(|| sky.fog());
         let (near, far, strength) = range.unwrap_or((0.0, 0.0, 0.0));
+        let (near, far) = (near * spread, far * spread);
         // Under Physical lighting the game's fog fades far land into the physical dome's
         // horizon colour, the sky behind it (graphics-enhanced.md §3.25).
         let fog_rgb = if nvf_assets::authored::physical_pbr() {
@@ -3102,8 +3151,11 @@ pub fn update_sky(
     // No fog: the fog colour's alpha scales the whole effect, so zero turns it off.
     let range = sky.fog_override.map(|(n, f)| (n, f, 1.0)).or_else(|| sky.fog());
     let (near, far, strength) = range.unwrap_or((0.0, 0.0, 0.0));
+    // The player's Outdoor Fog Distance tweak (1: the weather's own) [design: owner 2026-11-20].
+    let spread = if sky.fog_override.is_some() { 1.0 } else { tweaks.as_ref().map_or(1.0, |t| t.outdoor_fog_distance).clamp(1.0, nvf_play::tweaks::FOG_OFF) };
+    let (near, far) = (near * spread, far * spread);
     let power = sky.fog_power();
-    apply_cell_fog(&sky, &mut fog, emissive_mod, false);
+    apply_cell_fog_spread(&sky, &mut fog, emissive_mod, false, spread);
     // A lightning flash changes the light each frame it lasts: not worth a line each.
     let flashing = std::mem::replace(&mut *flashed, flash != Vec3::ZERO);
     if sky.time_scale <= 0.0 && flash == Vec3::ZERO && !flashing {
@@ -3485,6 +3537,19 @@ mod tests {
             choices: vec![Choice { weather: Weather { form_id: 4, ..Default::default() }, chance: 100, global: None }],
         }];
         (sky, vec![region])
+    }
+
+    /// A region whose only weather waits for a global that is 0 (Desert Natural
+    /// Weathers' WeatherMegaton) gives way to the climate: the save's held weather is
+    /// rolled away, not kept for good (`SkyState::followed_source`).
+    #[test]
+    fn weather_region_with_every_weather_closed_follows_the_climate() {
+        let (mut sky, mut regions) = region_test_sky();
+        let gate = Gate { id: GATE, edid: None, stored: Some(0.0) };
+        sky.regions[0].choices = vec![Choice { weather: Weather { form_id: 4, ..Default::default() }, chance: 0, global: Some(gate) }];
+        regions[0].weathers.clear();
+        sky.place_outdoors(&regions, 11, 150.0, 150.0);
+        assert_eq!(sky.weather.form_id, LISTED, "the climate's weather, not the held one");
     }
 
     #[test]

@@ -3098,6 +3098,11 @@ fn a_level_is_earned_by_experience_and_waits_for_no_one_hunting_the_player() {
     let mut searching = Awareness { state: State::Alert, ..Default::default() };
     searching.targets.insert(FormId::PLAYER_REF, target);
     g.awareness.actors.insert(npc, searching.clone());
+    // Only an actor in a loaded cell hunts (#3030): one whose cell was let go does not.
+    let cell = g.cell_of(npc).expect("the NPC's cell");
+    g.loaded_cells.remove(&cell);
+    assert_eq!(experience::hunters(&g), 0);
+    g.loaded_cells.insert(cell);
     assert_eq!(experience::hunters(&g), 1);
     // Not when it searches for someone else, nor when it is back to Normal.
     let mut other = searching.clone();
@@ -3196,6 +3201,37 @@ fn ui_call(g: &mut Game, op: u16, args: &[ArgValue]) {
 fn menu_mode(g: &mut Game, code: f64) -> f64 {
     let ctx = Ctx { unit: "test".into(), opcode: 0x1024, on: None, self_ref: None, action_ref: None, quest: None, inst: None, in_condition: false };
     g.call_function(&ctx, &[ArgValue::Value(Value::Num(code))]).num()
+}
+
+/// ShowMessage while the Pip-Boy is up opens the box over it (MenuMode 1 still holds), the
+/// Pip-Boy's page is the open menu again once the last box is answered, and CloseAllMenus
+/// closes both (#5265: the NCR Emergency Radio used from the ITEMS page).
+#[test]
+fn a_message_box_opens_over_the_pipboy_and_gives_it_back() {
+    use fnv_game::game::menus;
+    let f = fixture();
+    let mut g = game(&f);
+    g.open_menu(menus::INVENTORY);
+    g.show_box_buttons(FormId(MESSAGE), 2);
+    assert_eq!((g.menu, g.menu_under), (Some(menus::MESSAGE), Some(menus::INVENTORY)));
+    assert_eq!((menu_mode(&mut g, 1001.0), menu_mode(&mut g, 1.0), menu_mode(&mut g, 1002.0)), (1.0, 1.0, 1.0));
+    // A second box waits behind the first; the Pip-Boy comes back after the last.
+    g.show_box_buttons(FormId(MESSAGE), 2);
+    assert_eq!(g.close_menu(), Some(menus::MESSAGE));
+    assert_eq!((g.menu, g.menu_under), (Some(menus::MESSAGE), Some(menus::INVENTORY)));
+    assert_eq!(g.close_menu(), Some(menus::MESSAGE));
+    assert_eq!((g.menu, g.menu_under), (Some(menus::INVENTORY), None));
+    // The engine puts the Pip-Boy away under the box: the box stays, nothing comes back.
+    g.show_box_buttons(FormId(MESSAGE), 2);
+    assert!(g.engine_menu_closed(menus::INVENTORY));
+    assert_eq!((g.menu, g.menu_under), (Some(menus::MESSAGE), None));
+    g.close_menu();
+    assert_eq!(g.menu, None);
+    // CloseAllMenus closes the box and the Pip-Boy under it.
+    g.open_menu(menus::STATS);
+    g.show_box_buttons(FormId(MESSAGE), 2);
+    assert_eq!(g.close_all_menus(), vec![menus::MESSAGE, menus::STATS]);
+    assert_eq!((g.menu, g.menu_under), (None, None));
 }
 
 /// ShowTutorialMenu opens the tutorial menu (1059) over the Pip-Boy and gives the
@@ -4348,7 +4384,7 @@ fn message_ex_box_ex_and_debug_print() {
         _ => None,
     }).collect();
     assert_eq!(shown, vec![(Some("n 3".into()), vec![]), (Some("Pick".into()), vec!["Ok".into(), "Cancel".into()])]);
-    assert_eq!(g.message_box.as_ref().map(|m| m.buttons), Some(2));
+    assert_eq!(g.front_box_state().map(|m| m.buttons), Some(2));
     let printed: Vec<&str> = g.events.iter().filter_map(|e| match &e.kind {
         EventKind::ScriptPrint { text, .. } => Some(text.as_str()),
         _ => None,
@@ -6118,7 +6154,7 @@ fn built_in_plugins_report_installed() {
     let f = udf_fixture();
     let mut g = game(&f);
     let q = |g: &mut fnv_game::Game, body: &str| g.run_query(&format!("Begin Function {{ }}\nSetFunctionValue ({body})\nEnd\n"), Default::default());
-    for name in ["JIP NVSE Plugin", "JohnnyGuitarNVSE", "ShowOffNVSE Plugin", "SUP NVSE Plugin", "JIP PP LN", "CUI", "AnhNVSE", "Extensions for NVSE", "UI Organizer Plugin", "hNVSE", "Improved Console", "sup nvse plugin"] {
+    for name in ["JIP NVSE Plugin", "JohnnyGuitarNVSE", "ShowOffNVSE Plugin", "SUP NVSE Plugin", "JIP PP LN", "CUI", "AnhNVSE", "Extensions for NVSE", "UI Organizer Plugin", "hNVSE", "Improved Console", "MLF", "sup nvse plugin"] {
         assert_eq!(q(&mut g, &format!("IsPluginInstalled \"{name}\"")), Ok(XVal::Num(1.0)), "{name}");
         let Ok(XVal::Num(v)) = q(&mut g, &format!("GetPluginVersion \"{name}\"")) else { panic!("{name}") };
         assert!(v > 0.0, "{name}: {v}");
@@ -6130,7 +6166,12 @@ fn built_in_plugins_report_installed() {
     // No script functions; the engine does their work itself (#4491).
     assert_eq!(q(&mut g, "GetPluginVersion \"Engine Optimizations\""), Ok(XVal::Num(100.0)));
     assert_eq!(q(&mut g, "GetPluginVersion \"HighResLocalMaps\""), Ok(XVal::Num(12.0)));
-    for name in ["yUI", "NVTF", "No Such Plugin"] {
+    // FNV Mod Limit Fix: no open-file cap to lift here, so its checks pass.
+    assert_eq!(q(&mut g, "IsDLLLoaded \"mlf\""), Ok(XVal::Num(1.0)));
+    // Nuclear Sunset fork: yUI at the version the owner's nvse.log read; Quick Select asks
+    // for at least 140.
+    assert_eq!(q(&mut g, "GetPluginVersion \"yUI\" < 140"), Ok(XVal::Num(0.0)));
+    for name in ["ITR", "NVTF", "No Such Plugin"] {
         assert_eq!(q(&mut g, &format!("IsPluginInstalled \"{name}\"")), Ok(XVal::Num(0.0)), "{name}");
         assert_eq!(q(&mut g, &format!("GetPluginVersion \"{name}\"")), Ok(XVal::Num(-1.0)), "{name}");
     }
@@ -6143,17 +6184,17 @@ fn plugin_questions_are_kept_only_when_asked_for() {
     let f = udf_fixture();
     let mut g = game(&f);
     let q = |g: &mut fnv_game::Game, body: &str| g.run_query(&format!("Begin Function {{ }}\nSetFunctionValue ({body})\nEnd\n"), Default::default()).unwrap();
-    q(&mut g, "IsPluginInstalled \"yUI\"");
+    q(&mut g, "IsPluginInstalled \"NVTF\"");
     assert!(g.plugin_questions.is_none());
     g.plugin_questions = Some(Default::default());
-    for body in ["IsPluginInstalled \"yUI\"", "IsPluginInstalled \"yUI\"", "GetPluginVersion \"JIP NVSE Plugin\"", "IsDLLLoaded \"no_such\"", "IsModLoaded \"Nothing.esp\"", "GetModIndex \"Nothing.esp\""] {
+    for body in ["IsPluginInstalled \"NVTF\"", "IsPluginInstalled \"NVTF\"","GetPluginVersion \"JIP NVSE Plugin\"", "IsDLLLoaded \"no_such\"", "IsModLoaded \"Nothing.esp\"", "GetModIndex \"Nothing.esp\""] {
         q(&mut g, body);
     }
     let got = g.plugin_questions.as_mut().unwrap().take();
     let read: Vec<(&str, &str, f64, bool)> = got.iter().map(|x| (x.function.as_str(), x.name.as_str(), x.answer, x.absent())).collect();
     assert_eq!(
         read,
-        [("isplugininstalled", "yUI", 0.0, true), ("getpluginversion", "JIP NVSE Plugin", 57.3, false), ("isdllloaded", "no_such", 0.0, true), ("ismodloaded", "Nothing.esp", 0.0, true), ("getmodindex", "Nothing.esp", 255.0, true)]
+        [("isplugininstalled", "NVTF", 0.0, true), ("getpluginversion", "JIP NVSE Plugin", 57.3, false), ("isdllloaded", "no_such", 0.0, true), ("ismodloaded", "Nothing.esp", 0.0, true), ("getmodindex", "Nothing.esp", 255.0, true)]
     );
 }
 

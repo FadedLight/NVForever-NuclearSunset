@@ -667,6 +667,8 @@ pub fn mods_open(paused: &Paused, page: &Page) -> bool {
 const MODS_LABEL: &str = "Mods";
 /// The Console entry's word [design: our own].
 const CONSOLE_LABEL: &str = "Console";
+/// The Mod List entry's words [design: our own].
+const MOD_LIST_LABEL: &str = "Mod List";
 
 type PendingThumbTask = (usize, PathBuf, bevy::tasks::Task<Option<(u32, u32, Vec<u8>)>>);
 
@@ -938,6 +940,11 @@ enum Entry {
     Console,
     /// Only with [`ModsEntry`], before Quit [design].
     Mods,
+    /// The load order's plugins and what NVForever made of each (`crate::mod_list`); the
+    /// game goes on and the panel opens [design: owner 2026-11-20].
+    ModList,
+    /// The owner's local bug notes (`crate::bug_log`); never sent anywhere.
+    BugLog,
     Quit,
 }
 
@@ -957,6 +964,8 @@ fn entries(mods: bool, console: bool, coop: bool) -> Vec<Entry> {
     if mods {
         v.push(Entry::Mods);
     }
+    v.push(Entry::ModList);
+    v.push(Entry::BugLog);
     v.push(Entry::Quit);
     v
 }
@@ -972,6 +981,8 @@ impl Entry {
             Entry::Settings => "Settings",
             Entry::Console => CONSOLE_LABEL,
             Entry::Mods => MODS_LABEL,
+            Entry::ModList => MOD_LIST_LABEL,
+            Entry::BugLog => "Bug Log",
             Entry::Quit => "Quit",
         }
     }
@@ -3379,6 +3390,16 @@ fn open(
     next.set(PlayState::Menu);
 }
 
+/// Inserted when the player pressed Back on the Load Game page (not when the page went to
+/// the column for any other reason, as a world load under it does): player 2's picker in
+/// split screen ends split screen on this only (`nvforever::split`).
+/// A flag, not a resource, so a system reading it the same frame sees it with the page
+/// change (a resource inserted by a command would arrive a sync point later).
+pub static LOAD_PAGE_PICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Back on the Load Game page (see [`LOAD_PAGE_PICKED`] for a pick).
+pub static LOAD_PAGE_BACK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// A page another menu asks the pause menu to show (the main menu's Load Game and
 /// Settings, `crate::main_menu`); taken on the next frame.
 #[derive(Resource, Default)]
@@ -4963,6 +4984,8 @@ fn choose(
                 take = Some(Entry::Photo);
             } else if act("mods") && mods {
                 take = Some(Entry::Mods);
+            } else if act("mod-list") {
+                take = Some(Entry::ModList);
             } else if (act("lobby") || act("coop")) && entries.contains(&Entry::Lobby) {
                 // Only while the Co-op switch is on (the entry is not in the column otherwise).
                 take = Some(Entry::Lobby);
@@ -5021,6 +5044,28 @@ fn choose(
                     commands.queue(|w: &mut World| {
                         if let Some(mut c) = w.get_resource_mut::<crate::console::Console>() {
                             c.open_asked = true;
+                        }
+                    });
+                    if !resume.pending() {
+                        commands.queue(request_resume);
+                    }
+                }
+                Some(Entry::ModList) => {
+                    info!("pause menu: mod list");
+                    commands.queue(|w: &mut World| {
+                        if let Some(mut m) = w.get_resource_mut::<crate::mod_list::ModList>() {
+                            m.open_asked = true;
+                        }
+                    });
+                    if !resume.pending() {
+                        commands.queue(request_resume);
+                    }
+                }
+                Some(Entry::BugLog) => {
+                    info!("pause menu: bug log");
+                    commands.queue(|w: &mut World| {
+                        if let Some(mut m) = w.get_resource_mut::<crate::bug_log::BugLog>() {
+                            m.open_asked = true;
                         }
                     });
                     if !resume.pending() {
@@ -5326,6 +5371,9 @@ fn choose(
                 }
                 _ => {}
             }
+            if leave {
+                info!("pause menu: settings left, back to the column");
+            }
             *page = if leave { Page::Main } else { Page::Settings { selected: sel } };
         }
         // The mod's page takes the pointer and the keys through its tiles
@@ -5430,6 +5478,8 @@ fn choose(
             } else if keys.any_just_pressed([KeyCode::Escape, KeyCode::Backspace]) || tab_back || clicked == Some(PauseButton::Back) || act("back") {
                 info!("pause menu: load page left, back to the column");
                 *page = Page::Main;
+                LOAD_PAGE_PICKED.store(false, std::sync::atomic::Ordering::Relaxed);
+                LOAD_PAGE_BACK.store(true, std::sync::atomic::Ordering::Relaxed);
             } else if let Some(PauseButton::LoadRow(i)) = clicked {
                 *selected = i;
                 pick = Some(i);
@@ -5443,6 +5493,8 @@ fn choose(
             if let Some((path, _)) = pick.and_then(|i| menu.list.saves.get(i)) {
                 info!("pause menu: load {}", path.display());
                 commands.queue(reset_resume);
+                LOAD_PAGE_BACK.store(false, std::sync::atomic::Ordering::Relaxed);
+                LOAD_PAGE_PICKED.store(true, std::sync::atomic::Ordering::Relaxed);
                 menu.loads.write(crate::save::LoadRequest { path: path.clone() });
             }
         }
@@ -6295,7 +6347,7 @@ mod tests {
     #[test]
     fn the_console_entry_stands_where_help_was() {
         let labels: Vec<&str> = super::entries(true, true, true).iter().map(|e| e.label()).collect();
-        assert_eq!(labels, ["Continue", "Save", "Load", "Co-op", "Photo Mode", "Settings", CONSOLE_LABEL, MODS_LABEL, "Quit"]);
+        assert_eq!(labels, ["Continue", "Save", "Load", "Co-op", "Photo Mode", "Settings", CONSOLE_LABEL, MODS_LABEL, MOD_LIST_LABEL, "Bug Log", "Quit"]);
         assert!(!super::entries(false, false, false).contains(&Entry::Console));
     }
 
@@ -7270,11 +7322,11 @@ mod tests {
     #[test]
     fn the_mods_entry_stands_before_quit_only_when_a_mod_added_one() {
         let labels = |mods| entries(mods, false, true).iter().map(|e| e.label()).collect::<Vec<_>>();
-        assert_eq!(labels(false), ["Continue", "Save", "Load", "Co-op", "Photo Mode", "Settings", "Quit"]);
-        assert_eq!(labels(true), ["Continue", "Save", "Load", "Co-op", "Photo Mode", "Settings", "Mods", "Quit"]);
+        assert_eq!(labels(false), ["Continue", "Save", "Load", "Co-op", "Photo Mode", "Settings", "Mod List", "Bug Log", "Quit"]);
+        assert_eq!(labels(true), ["Continue", "Save", "Load", "Co-op", "Photo Mode", "Settings", "Mods", "Mod List", "Bug Log", "Quit"]);
         // The Co-op switch off: the column has nothing of co-op.
         let off: Vec<&str> = entries(false, false, false).iter().map(|e| e.label()).collect();
-        assert_eq!(off, ["Continue", "Save", "Load", "Photo Mode", "Settings", "Quit"]);
+        assert_eq!(off, ["Continue", "Save", "Load", "Photo Mode", "Settings", "Mod List", "Bug Log", "Quit"]);
         assert!(Page::Mods.opened_by("Mods"));
         assert!(!Page::Mods.opened_by("Settings"));
         assert_eq!(Page::Mods.settings_row(), None);
